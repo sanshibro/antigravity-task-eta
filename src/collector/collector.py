@@ -206,7 +206,7 @@ def attribute_to_active_step(state: dict, field: str, dur_ms: int, sub_phase: st
             break
 
 
-def ingest_update_steps(state: dict, args: dict, ts: int) -> None:
+def ingest_update_steps(state: dict, args: dict, ewma: dict, ts: int) -> None:
     raw_steps = (args or {}).get("steps")
     if not isinstance(raw_steps, list):
         return
@@ -233,9 +233,11 @@ def ingest_update_steps(state: dict, args: dict, ts: int) -> None:
             started = ts
         elif status in ("done", "skipped") and dur == 0:
             tracked = llm_ms + core_ms + cmd_ms + plg_ms
-            wall = max(0, min(IDLE_GAP_CAP_MS, ts - started)) if started > 0 else 0
+            wall = max(0, min(BG_GAP_CAP_MS, ts - started)) if started > 0 else 0
             dur = max(tracked, wall)
             sub = "已完成"
+            if status == "done" and 1500 <= dur <= 600_000:
+                update_ewma(ewma, f"cat:{cat}", dur / 1000.0)
 
         normalized.append({
             "title": title,
@@ -498,14 +500,15 @@ def main() -> int:
                 state["explicitTargetSource"] = "user_prompt"
 
         delta = max(0, ts - int(state.get("updatedAtMs", ts)))
-        if state.get("status") != "completed":
-            if delta <= IDLE_GAP_CAP_MS:
+        prev_status = str(state.get("status", "idle"))
+        if prev_status in ("running", "retrying") and not (evt == "PreInvocation" and inv_num == 0):
+            if delta <= BG_GAP_CAP_MS:
                 state["activeElapsedMs"] = int(state.get("activeElapsedMs", 0)) + delta
                 state["agentActiveMs"] = int(state.get("agentActiveMs", 0)) + delta
-            elif state.get("backgroundActive") and delta <= BG_GAP_CAP_MS:
-                state["activeElapsedMs"] = int(state.get("activeElapsedMs", 0)) + delta
-                state["backgroundElapsedMs"] = int(state.get("backgroundElapsedMs", 0)) + delta
-                attribute_to_active_step(state, "cmdMs", delta, "后台长任务执行", False)
+        elif state.get("backgroundActive") and prev_status == "background_running" and delta <= BG_GAP_CAP_MS:
+            state["activeElapsedMs"] = int(state.get("activeElapsedMs", 0)) + delta
+            state["backgroundElapsedMs"] = int(state.get("backgroundElapsedMs", 0)) + delta
+            attribute_to_active_step(state, "cmdMs", delta, "后台长任务执行", False)
         state["updatedAtMs"] = ts
         state["modelName"] = model_name
 
@@ -535,33 +538,52 @@ def main() -> int:
                 out = {"injectSteps": [{"systemMessage": {"systemMessage": "", "metadata": {"user_markdown": md}}}]}
 
         elif evt == "PostInvocation":
-            dur = max(0, min(IDLE_GAP_CAP_MS, ts - int(state.get("currentInvocationStartMs", ts))))
-            state["llmTotalMs"] = int(state.get("llmTotalMs", 0)) + dur
-            bd = state.setdefault("pluginBreakdownMs", {})
-            bd["LLM Thinking"] = int(bd.get("LLM Thinking", 0)) + dur
-            attribute_to_active_step(state, "llmMs", dur, "LLM 推理规划", False)
-            update_ewma(ewma, f"model:{model_name}", dur / 1000.0)
+            inv_start = int(state.get("currentInvocationStartMs", 0))
+            if inv_start > 0:
+                dur = max(0, min(BG_GAP_CAP_MS, ts - inv_start))
+                state["llmTotalMs"] = int(state.get("llmTotalMs", 0)) + dur
+                bd = state.setdefault("pluginBreakdownMs", {})
+                bd["LLM Thinking"] = int(bd.get("LLM Thinking", 0)) + dur
+                attribute_to_active_step(state, "llmMs", dur, "LLM 推理回复", False)
+                update_ewma(ewma, f"model:{model_name}", dur / 1000.0)
+                state["currentInvocationStartMs"] = 0
             recompute_eta(state, ewma, ts)
 
         elif evt == "PreToolUse":
+            inv_start = int(state.get("currentInvocationStartMs", 0))
+            if inv_start > 0:
+                llm_dur = max(0, min(BG_GAP_CAP_MS, ts - inv_start))
+                state["llmTotalMs"] = int(state.get("llmTotalMs", 0)) + llm_dur
+                bd = state.setdefault("pluginBreakdownMs", {})
+                bd["LLM Thinking"] = int(bd.get("LLM Thinking", 0)) + llm_dur
+                attribute_to_active_step(state, "llmMs", llm_dur, "LLM 推理规划", False)
+                update_ewma(ewma, f"model:{model_name}", llm_dur / 1000.0)
+                state["currentInvocationStartMs"] = 0
+
             tc = payload.get("toolCall") or {}
+            t_id = str(tc.get("id", "default_id"))
             t_name = str(tc.get("name", "unknown_tool"))
             t_args = tc.get("args") or {}
             state["toolCallCount"] = int(state.get("toolCallCount", 0)) + 1
             state["currentToolName"] = t_name
             state["currentToolStartMs"] = ts
+            in_flight = state.setdefault("inFlightTools", {})
+            in_flight[t_id] = ts
             state["currentActivity"] = f"调用工具: {t_name}"
             inspect_tool_for_explicit_target(state, t_name, t_args)
             if t_name == "update_steps":
-                ingest_update_steps(state, t_args, ts)
+                ingest_update_steps(state, t_args, ewma, ts)
             recompute_eta(state, ewma, ts)
             out = {"decision": "allow"}
 
         elif evt == "PostToolUse":
             tc = payload.get("toolCall") or {}
+            t_id = str(tc.get("id", "default_id"))
             t_name = str(tc.get("name", state.get("currentToolName", "unknown_tool")))
             t_args = tc.get("args") or {}
-            dur = max(0, min(IDLE_GAP_CAP_MS, ts - int(state.get("currentToolStartMs", ts))))
+            in_flight = state.setdefault("inFlightTools", {})
+            t_start = int(in_flight.pop(t_id, state.get("currentToolStartMs", ts)) or ts)
+            dur = max(0, min(BG_GAP_CAP_MS, ts - t_start))
             state["toolTotalMs"] = int(state.get("toolTotalMs", 0)) + dur
             has_err = bool(payload.get("error"))
             field = "cmdMs" if t_name == "run_command" else ("pluginMs" if (t_name.startswith("mcp_") or t_name in ("invoke_subagent", "run_workflow")) else "coreToolMs")
@@ -575,7 +597,7 @@ def main() -> int:
                 state["consecutiveErrors"] = 0
                 state["status"] = "running"
             if t_name == "update_steps":
-                ingest_update_steps(state, t_args, ts)
+                ingest_update_steps(state, t_args, ewma, ts)
             recompute_eta(state, ewma, ts)
 
         elif evt == "Stop":

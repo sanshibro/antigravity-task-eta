@@ -153,26 +153,27 @@ namespace AntigravityTaskEta
                 }
             }
 
-            // Accumulate elapsed time: preserve wall-clock delta during active background work
+            // Accumulate REAL wall-clock elapsed time whenever a turn or background job is actively running.
+            // Human idle time ONLY occurs between Stop(fullyIdle=true) and the next PreInvocation(invNum=0),
+            // where prevStatus is "completed" or ("paused_unfinished" && !bgActive).
             long prevUpdated = GetLong(state, "updatedAtMs", nowMs);
             long deltaMs = Math.Max(0L, nowMs - prevUpdated);
-            string prevStatus = GetStr(state, "status", "running");
+            string prevStatus = GetStr(state, "status", "idle");
             bool bgActive = GetBool(state, "backgroundActive", false);
 
-            if (prevStatus != "completed")
+            if ((prevStatus == "running" || prevStatus == "retrying") && !(hookEvent == "PreInvocation" && invNum == 0))
             {
-                if (deltaMs <= IdleGapCapMs)
+                if (deltaMs <= BackgroundGapCapMs)
                 {
                     state["activeElapsedMs"] = GetLong(state, "activeElapsedMs", 0L) + deltaMs;
                     state["agentActiveMs"] = GetLong(state, "agentActiveMs", 0L) + deltaMs;
                 }
-                else if (bgActive && deltaMs <= BackgroundGapCapMs)
-                {
-                    // Background task / soak test / scheduled patrol was actively running
-                    state["activeElapsedMs"] = GetLong(state, "activeElapsedMs", 0L) + deltaMs;
-                    state["backgroundElapsedMs"] = GetLong(state, "backgroundElapsedMs", 0L) + deltaMs;
-                    AttributeToActiveStep(state, "cmdMs", deltaMs, "后台长任务执行", false);
-                }
+            }
+            else if (bgActive && prevStatus == "background_running" && deltaMs <= BackgroundGapCapMs)
+            {
+                state["activeElapsedMs"] = GetLong(state, "activeElapsedMs", 0L) + deltaMs;
+                state["backgroundElapsedMs"] = GetLong(state, "backgroundElapsedMs", 0L) + deltaMs;
+                AttributeToActiveStep(state, "cmdMs", deltaMs, "后台长任务执行", false);
             }
             state["updatedAtMs"] = nowMs;
 
@@ -206,32 +207,56 @@ namespace AntigravityTaskEta
             }
             else if (hookEvent == "PostInvocation")
             {
-                long startMs = GetLong(state, "currentInvocationStartMs", nowMs);
-                long durMs = ClampDuration(nowMs - startMs);
-                state["llmTotalMs"] = GetLong(state, "llmTotalMs", 0L) + durMs;
-                AddBucketMs(state, "LLM Thinking", durMs);
-                AttributeToActiveStep(state, "llmMs", durMs, "LLM 推理规划", false);
-                UpdateEwma(ewma, "model:" + modelName, durMs / 1000.0);
-                state["currentInvocationStartMs"] = 0L;
+                // In Antigravity, PostInvocation runs AFTER tool calls finish.
+                // Only record LLM duration here if no PreToolUse already closed currentInvocationStartMs (pure-text response).
+                long startMs = GetLong(state, "currentInvocationStartMs", 0L);
+                if (startMs > 0L)
+                {
+                    long durMs = ClampToolOrLlmDuration(nowMs - startMs);
+                    state["llmTotalMs"] = GetLong(state, "llmTotalMs", 0L) + durMs;
+                    AddBucketMs(state, "LLM Thinking", durMs);
+                    AttributeToActiveStep(state, "llmMs", durMs, "LLM 推理回复", false);
+                    UpdateEwma(ewma, "model:" + modelName, durMs / 1000.0);
+                    state["currentInvocationStartMs"] = 0L;
+                }
                 RecomputeEta(state, ewma, nowMs);
                 outputJson = "{}";
             }
             else if (hookEvent == "PreToolUse")
             {
+                // Close LLM thinking window at the FIRST PreToolUse of this invocation so tool time is never double-counted into llmTotalMs!
+                long invStartMs = GetLong(state, "currentInvocationStartMs", 0L);
+                if (invStartMs > 0L)
+                {
+                    long llmDurMs = ClampToolOrLlmDuration(nowMs - invStartMs);
+                    state["llmTotalMs"] = GetLong(state, "llmTotalMs", 0L) + llmDurMs;
+                    AddBucketMs(state, "LLM Thinking", llmDurMs);
+                    AttributeToActiveStep(state, "llmMs", llmDurMs, "LLM 推理规划", false);
+                    UpdateEwma(ewma, "model:" + modelName, llmDurMs / 1000.0);
+                    state["currentInvocationStartMs"] = 0L;
+                }
+
                 var toolCall = GetDict(payload, "toolCall");
+                string toolId = GetStr(toolCall, "id", "default_tool_id");
                 string toolName = GetStr(toolCall, "name", "unknown_tool");
                 var toolArgs = GetDict(toolCall, "args");
 
                 state["toolCallCount"] = GetLong(state, "toolCallCount", 0L) + 1L;
                 state["currentToolName"] = toolName;
                 state["currentToolStartMs"] = nowMs;
+
+                // Track per-tool-id start timestamps so parallel tool calls never clobber each other!
+                var inFlight = GetDict(state, "inFlightTools") ?? new Dictionary<string, object>();
+                inFlight[toolId] = nowMs;
+                state["inFlightTools"] = inFlight;
+
                 state["currentActivity"] = DescribeToolActivity(toolName, toolArgs);
 
                 InspectToolForExplicitTarget(state, toolName, toolArgs);
 
                 if (toolName == "update_steps")
                 {
-                    IngestUpdateSteps(state, toolArgs, nowMs);
+                    IngestUpdateSteps(state, toolArgs, ewma, nowMs);
                 }
 
                 RecomputeEta(state, ewma, nowMs);
@@ -240,12 +265,24 @@ namespace AntigravityTaskEta
             else if (hookEvent == "PostToolUse")
             {
                 var toolCall = GetDict(payload, "toolCall");
+                string toolId = GetStr(toolCall, "id", "default_tool_id");
                 string toolName = GetStr(toolCall, "name", GetStr(state, "currentToolName", "unknown_tool"));
                 var toolArgs = GetDict(toolCall, "args");
                 string errStr = GetStr(payload, "error", "");
 
-                long startMs = GetLong(state, "currentToolStartMs", nowMs);
-                long durMs = ClampDuration(nowMs - startMs);
+                long startMs = nowMs;
+                var inFlight = GetDict(state, "inFlightTools");
+                if (inFlight != null && inFlight.ContainsKey(toolId))
+                {
+                    startMs = GetLong(inFlight, toolId, nowMs);
+                    inFlight.Remove(toolId);
+                }
+                else if (GetLong(state, "currentToolStartMs", 0L) > 0L)
+                {
+                    startMs = GetLong(state, "currentToolStartMs", nowMs);
+                }
+
+                long durMs = ClampToolOrLlmDuration(nowMs - startMs);
                 state["toolTotalMs"] = GetLong(state, "toolTotalMs", 0L) + durMs;
 
                 string bucket = ClassifyPluginOrToolBucket(toolName);
@@ -276,11 +313,14 @@ namespace AntigravityTaskEta
 
                 if (toolName == "update_steps")
                 {
-                    IngestUpdateSteps(state, toolArgs, nowMs);
+                    IngestUpdateSteps(state, toolArgs, ewma, nowMs);
                 }
 
                 UpdateRecentTools(state, toolName);
-                state["currentToolStartMs"] = 0L;
+                if (inFlight == null || inFlight.Count == 0)
+                {
+                    state["currentToolStartMs"] = 0L;
+                }
                 RecomputeEta(state, ewma, nowMs);
                 outputJson = "{}";
             }
@@ -312,6 +352,7 @@ namespace AntigravityTaskEta
                     {
                         UpdateEwma(ewma, "turn_total:" + modelName, (double)totalTurnSec);
                     }
+                    AppendAccuracyLedger(historyDir, state, totalTurnSec, nowMs, serializer);
                 }
 
                 RecomputeEta(state, ewma, nowMs);
@@ -386,6 +427,8 @@ namespace AntigravityTaskEta
             state["backgroundActive"] = false;
             state["status"] = "running";
             state["steps"] = new ArrayList();
+            state["recentTools"] = new ArrayList();
+            state["inFlightTools"] = new Dictionary<string, object>();
             state["pluginBreakdownMs"] = new Dictionary<string, object>();
             state["externalProgress"] = new Dictionary<string, object>();
             state["explicitTargetSec"] = 0L;
@@ -522,7 +565,7 @@ namespace AntigravityTaskEta
             }
         }
 
-        private static void IngestUpdateSteps(Dictionary<string, object> state, Dictionary<string, object> toolArgs, long nowMs)
+        private static void IngestUpdateSteps(Dictionary<string, object> state, Dictionary<string, object> toolArgs, Dictionary<string, object> ewma, long nowMs)
         {
             if (toolArgs == null || !toolArgs.ContainsKey("steps")) return;
             var rawSteps = toolArgs["steps"] as ArrayList;
@@ -579,9 +622,15 @@ namespace AntigravityTaskEta
                 else if ((status == "done" || status == "skipped") && durationMs == 0L)
                 {
                     long sumTracked = llmMs + coreToolMs + cmdMs + pluginMs;
-                    long wallDur = startedAt > 0L ? ClampDuration(nowMs - startedAt) : 0L;
+                    long wallDur = startedAt > 0L ? ClampToolOrLlmDuration(nowMs - startedAt) : 0L;
                     durationMs = Math.Max(sumTracked, wallDur);
                     subPhase = "已完成";
+                    // Online self-calibration: feed real completed step duration back into category EWMA!
+                    if (status == "done" && durationMs >= 1500L && durationMs <= 600000L)
+                    {
+                        double defaultCatPrior = GetRawCategoryFallback(category);
+                        UpdateEwmaAnchored(ewma, "cat:" + category, durationMs / 1000.0, defaultCatPrior);
+                    }
                 }
 
                 normalized.Add(new Dictionary<string, object>
@@ -652,6 +701,8 @@ namespace AntigravityTaskEta
             var steps = state.ContainsKey("steps") ? state["steps"] as ArrayList : null;
             if (steps != null && steps.Count > 0)
             {
+                string activeModel = GetStr(state, "modelName", "auto");
+                double modelMult = GetModelTierMultiplier(activeModel, ewma);
                 double completedActualSec = 0.0;
                 double completedExpectedSec = 0.0;
                 int doneCount = 0;
@@ -668,7 +719,7 @@ namespace AntigravityTaskEta
                     if (s == null) continue;
                     string st = GetStr(s, "status", "pending");
                     string cat = GetStr(s, "category", "default");
-                    double priorMean = GetCategoryPriorMean(cat, ewma);
+                    double priorMean = GetCategoryPriorMean(cat, ewma, modelMult);
 
                     if (st == "done" || st == "skipped")
                     {
@@ -685,7 +736,10 @@ namespace AntigravityTaskEta
                 double velocity = 1.0;
                 if (completedExpectedSec > 5.0 && completedActualSec > 1.0)
                 {
-                    velocity = Math.Max(0.5, Math.Min(2.5, completedActualSec / completedExpectedSec));
+                    // Dampened session velocity so 1 slow step doesn't over-amplify remaining quick steps
+                    double rawRatio = completedActualSec / completedExpectedSec;
+                    double dampedRatio = 0.55 * rawRatio + 0.45 * 1.0;
+                    velocity = Math.Max(0.6, Math.Min(1.85, dampedRatio));
                 }
 
                 double remMeanSec = 0.0;
@@ -700,7 +754,7 @@ namespace AntigravityTaskEta
                     if (s == null) continue;
                     string st = GetStr(s, "status", "pending");
                     string cat = GetStr(s, "category", "default");
-                    double rawPrior = GetCategoryPriorMean(cat, ewma);
+                    double rawPrior = GetCategoryPriorMean(cat, ewma, modelMult);
                     unscaledPriorSum += rawPrior;
 
                     double priorMean = rawPrior * velocity;
@@ -970,29 +1024,59 @@ namespace AntigravityTaskEta
         private static string ClassifyStepCategory(string title)
         {
             string lower = (title ?? "").ToLowerInvariant();
-            string[] verifyKw = { "测试", "压测", "构建", "编译", "验证", "仿真", "求解", "检查", "巡检", "test", "stress", "build", "compile", "verify", "lint", "fea", "sim" };
+            string[] verifyKw = { "测试", "压测", "实测", "校准", "基准", "回归", "断言", "对比", "构建", "编译", "验证", "仿真", "求解", "检查", "巡检", "test", "stress", "benchmark", "calibrat", "build", "compile", "verify", "lint", "fea", "sim" };
             foreach (string k in verifyKw) if (lower.Contains(k)) return "verification";
+
+            string[] codeKw = { "编写", "实现", "修改", "修复", "重构", "升级", "调优", "迭代", "创建", "设计", "开发", "初始化", "implement", "write", "edit", "fix", "refactor", "upgrade", "tune", "create", "author", "scaffold" };
+            foreach (string k in codeKw) if (lower.Contains(k)) return "coding";
+
+            string[] resKw = { "调研", "探索", "分析", "审计", "排查", "定位", "诊断", "读取", "检索", "research", "inspect", "audit", "explore", "analyze", "search", "read" };
+            foreach (string k in resKw) if (lower.Contains(k)) return "research";
 
             string[] deployKw = { "部署", "推送", "发布", "打包", "热更新", "deploy", "push", "publish", "release" };
             foreach (string k in deployKw) if (lower.Contains(k)) return "deployment";
 
-            string[] codeKw = { "编写", "实现", "修改", "重构", "升级", "创建", "设计", "开发", "初始化", "implement", "write", "edit", "refactor", "upgrade", "create", "author", "scaffold" };
-            foreach (string k in codeKw) if (lower.Contains(k)) return "coding";
-
-            string[] resKw = { "调研", "探索", "分析", "读取", "检索", "research", "inspect", "explore", "analyze", "search", "read" };
-            foreach (string k in resKw) if (lower.Contains(k)) return "research";
-
             return "default";
         }
 
-        private static double GetCategoryPriorMean(string category, Dictionary<string, object> ewma)
+        private static double GetRawCategoryFallback(string category)
         {
-            double fallback = 25.0;
-            if (category == "research") fallback = 18.0;
-            else if (category == "coding") fallback = 35.0;
-            else if (category == "verification") fallback = 45.0;
-            else if (category == "deployment") fallback = 28.0;
-            return GetEwmaValue(ewma, "cat:" + category, fallback);
+            if (category == "research") return 22.0;
+            if (category == "coding") return 42.0;
+            if (category == "verification") return 48.0;
+            if (category == "deployment") return 25.0;
+            return 32.0;
+        }
+
+        private static double GetModelTierMultiplier(string modelName, Dictionary<string, object> ewma)
+        {
+            string m = (modelName ?? "").ToLowerInvariant();
+            double tierMult = 1.15;
+            if (m.Contains("flash-lite") || m.Contains("flash_lite")) tierMult = 0.65;
+            else if (m.Contains("flash") || m.Contains("hydrogen-low")) tierMult = 0.80;
+            else if (m.Contains("xhigh") || m.Contains("high")) tierMult = 1.55;
+            else if (m.Contains("medium") || m.Contains("pro") || m.Contains("neon") || m.Contains("carbon")) tierMult = 1.25;
+
+            if (ewma != null && ewma.ContainsKey("model:" + modelName))
+            {
+                double learnedCallSec = GetEwmaValue(ewma, "model:" + modelName, 14.0);
+                // Blend static tier multiplier with learned model latency relative to 13s reference
+                double learnedMult = Math.Max(0.65, Math.Min(2.1, learnedCallSec / 13.0));
+                return Math.Round(0.5 * tierMult + 0.5 * learnedMult, 2);
+            }
+            return tierMult;
+        }
+
+        private static double GetCategoryPriorMean(string category, Dictionary<string, object> ewma, double modelMult)
+        {
+            double rawBase = GetRawCategoryFallback(category) * modelMult;
+            if (ewma != null && ewma.ContainsKey("cat:" + category))
+            {
+                double learned = GetEwmaValue(ewma, "cat:" + category, rawBase);
+                // Blend learned category EWMA with model-scaled prior so transitions stay smooth across model switches
+                return 0.65 * learned + 0.35 * rawBase;
+            }
+            return rawBase;
         }
 
         private static string ClassifyPluginOrToolBucket(string toolName)
@@ -1159,6 +1243,16 @@ namespace AntigravityTaskEta
             state["recentTools"] = arr;
         }
 
+        private static void UpdateEwmaAnchored(Dictionary<string, object> ewma, string key, double sampleSec, double defaultPrior)
+        {
+            if (sampleSec <= 0.05 || sampleSec > 3600.0) return;
+            double prev = ewma.ContainsKey(key) ? Convert.ToDouble(ewma[key]) : defaultPrior;
+            // Winsorize extreme single-step outliers to [0.4x, 2.2x] of prior so 1 giant step doesn't blow up future predictions
+            double clampedSample = Math.Max(prev * 0.40, Math.Min(prev * 2.20, sampleSec));
+            double alpha = 0.30;
+            ewma[key] = Math.Round(alpha * clampedSample + (1.0 - alpha) * prev, 3);
+        }
+
         private static void UpdateEwma(Dictionary<string, object> ewma, string key, double sampleSec)
         {
             if (sampleSec <= 0.05 || sampleSec > 3600.0) return;
@@ -1207,10 +1301,41 @@ namespace AntigravityTaskEta
             return sb.Length > 0 ? sb.ToString() : "default";
         }
 
-        private static long ClampDuration(long durMs)
+        private static void AppendAccuracyLedger(string historyDir, Dictionary<string, object> state, long actualTotalSec, long nowMs, JavaScriptSerializer serializer)
+        {
+            try
+            {
+                long initMin = GetLong(state, "initialTotalMinSec", 0L);
+                long initMax = GetLong(state, "initialTotalMaxSec", 0L);
+                if (initMin <= 0L && initMax <= 0L) return;
+                double initMid = (initMin + initMax) / 2.0;
+                double apePct = actualTotalSec > 0 ? Math.Round(Math.Abs(initMid - actualTotalSec) / (double)actualTotalSec * 100.0, 1) : 0.0;
+                bool inRange = (actualTotalSec >= initMin && actualTotalSec <= initMax);
+                var entry = new Dictionary<string, object>
+                {
+                    { "timestampMs", nowMs },
+                    { "conversationId", GetStr(state, "conversationId", "") },
+                    { "modelName", GetStr(state, "modelName", "") },
+                    { "baselineSource", GetStr(state, "baselineSource", "") },
+                    { "actualTotalSec", actualTotalSec },
+                    { "initialTotalMinSec", initMin },
+                    { "initialTotalMaxSec", initMax },
+                    { "initialMidSec", Math.Round(initMid, 1) },
+                    { "withinBaselineRange", inRange },
+                    { "midApePercent", apePct },
+                    { "llmSec", Math.Round(GetLong(state, "llmTotalMs", 0L) / 1000.0, 1) },
+                    { "toolSec", Math.Round(GetLong(state, "toolTotalMs", 0L) / 1000.0, 1) }
+                };
+                string ledgerPath = Path.Combine(historyDir, "accuracy_log.jsonl");
+                File.AppendAllText(ledgerPath, serializer.Serialize(entry) + "\n", new UTF8Encoding(false));
+            }
+            catch { }
+        }
+
+        private static long ClampToolOrLlmDuration(long durMs)
         {
             if (durMs < 0L) return 0L;
-            if (durMs > IdleGapCapMs) return IdleGapCapMs;
+            if (durMs > BackgroundGapCapMs) return BackgroundGapCapMs;
             return durMs;
         }
 

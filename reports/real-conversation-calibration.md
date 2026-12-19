@@ -1,0 +1,17 @@
+# 真实对话时间 vs 插件显示时间 校准迭代报告
+
+## Round-1-Baseline-Check (2026-12-20 01:55:34)
+- **真实对话挂钟已耗时**: **224.97s**
+- **插件实时面板显示已耗时**: **225s**（挂钟漂移：**0.03s**）
+- **内部子项累计**: LLM 思考 **219.94s** + 工具执行 **2.05s**（合计 **221.99s**）
+- **初始基线总预估**: ~88s - 191s（来源：steps）
+- **实时修正总耗时**: ~561s - 979s | **当前显示剩余**: ~336s - 754s
+- **已完成步骤 EWMA 快照**: `{"tool:read_file":0.083,"cmd:get-childitem":0.246,"model:gemini-4-carbon-high":27.212,"turn_total:gemini-4-carbon-high":54.084,"tool:edit_file":0.084,"cmd:powershell":29.181,"tool:write_file":0.083,"cmd:set-location":1.582,"tool:manage_task":0.088,"tool:update_steps":0.083,"tool:update_focus":0.081,"model:gemini-4-neon-medium":23.867,"turn_total:gemini-4-neon-medium":71.241,"tool:call_mcp_tool":0.083,"tool:search_web":3.98,"tool:search_marketplace":0.672,"cmd:$inet":0.269,"cmd:$ewmafile":0.622,"cat:default":192.744}`
+
+## Round-1-After-Model-And-Winsorized-Calibration (2026-12-20 01:57:03)
+- **真实对话挂钟已耗时**: **313.71s**
+- **插件实时面板显示已耗时**: **314s**（挂钟漂移：**0.29s**）
+- **内部子项累计**: LLM 思考 **304.12s** + 工具执行 **5.84s**（合计 **309.96s**）
+- **初始基线总预估**: ~88s - 191s（来源：steps）
+- **实时修正总耗时**: ~575s - 1024s | **当前显示剩余**: ~261s - 710s
+- **已完成步骤 EWMA 快照**: `{"tool:read_file":0.083,"cmd:get-childitem":0.246,"model:gemini-4-carbon-high":32.85,"turn_total:gemini-4-carbon-high":54.084,"tool:edit_file":0.085,"cmd:powershell":21.536,"tool:write_file":0.083,"cmd:set-location":1.582,"tool:manage_task":0.088,"tool:update_steps":0.083,"tool:update_focus":0.081,"model:gemini-4-neon-medium":23.867,"turn_total:gemini-4-neon-medium":71.241,"tool:call_mcp_tool":0.083,"tool:search_web":3.98,"tool:search_marketplace":0.672,"cmd:$inet":0.269,"cmd:$ewmafile":0.622}`

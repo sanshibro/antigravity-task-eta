@@ -358,7 +358,11 @@ namespace AntigravityTaskEta
                 try
                 {
                     var d = serializer.Deserialize<Dictionary<string, object>>(File.ReadAllText(statePath, Encoding.UTF8));
-                    if (d != null) return d;
+                    if (d != null)
+                    {
+                        InterpolateInFlightWallClock(d);
+                        return d;
+                    }
                 }
                 catch { }
             }
@@ -383,6 +387,57 @@ namespace AntigravityTaskEta
                 { "steps", new ArrayList() },
                 { "pluginBreakdownMs", new Dictionary<string, object>() }
             };
+        }
+
+        private static void InterpolateInFlightWallClock(Dictionary<string, object> state)
+        {
+            string status = state.ContainsKey("status") && state["status"] != null ? Convert.ToString(state["status"]) : "";
+            if (status != "running" && status != "retrying" && status != "background_running")
+                return;
+
+            long updatedAt = state.ContainsKey("updatedAtMs") && state["updatedAtMs"] != null ? Convert.ToInt64(state["updatedAtMs"]) : 0L;
+            if (updatedAt <= 0L) return;
+
+            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            long inFlightMs = Math.Max(0L, nowMs - updatedAt);
+            if (inFlightMs <= 0L || inFlightMs > 14400000L) return;
+
+            long baseActive = state.ContainsKey("activeElapsedMs") && state["activeElapsedMs"] != null ? Convert.ToInt64(state["activeElapsedMs"]) : 0L;
+            long liveActive = baseActive + inFlightMs;
+            state["activeElapsedMs"] = liveActive;
+
+            if (status == "background_running")
+            {
+                long baseBg = state.ContainsKey("backgroundElapsedMs") && state["backgroundElapsedMs"] != null ? Convert.ToInt64(state["backgroundElapsedMs"]) : 0L;
+                state["backgroundElapsedMs"] = baseBg + inFlightMs;
+            }
+            else
+            {
+                long baseAgent = state.ContainsKey("agentActiveMs") && state["agentActiveMs"] != null ? Convert.ToInt64(state["agentActiveMs"]) : 0L;
+                state["agentActiveMs"] = baseAgent + inFlightMs;
+            }
+
+            var eta = state.ContainsKey("eta") ? state["eta"] as Dictionary<string, object> : null;
+            if (eta != null)
+            {
+                int inFlightSec = (int)Math.Round(inFlightMs / 1000.0);
+                int liveElapsedSec = (int)Math.Round(liveActive / 1000.0);
+                int oldRemMin = eta.ContainsKey("etaMinSec") ? Convert.ToInt32(eta["etaMinSec"]) : 15;
+                int oldRemMax = eta.ContainsKey("etaMaxSec") ? Convert.ToInt32(eta["etaMaxSec"]) : 45;
+
+                int liveRemMin = oldRemMin > inFlightSec
+                    ? (oldRemMin - inFlightSec)
+                    : Math.Max(5, (int)Math.Round((inFlightSec - oldRemMin) * 0.30) + 5);
+                int liveRemMax = oldRemMax > inFlightSec
+                    ? Math.Max(liveRemMin + 5, oldRemMax - inFlightSec)
+                    : Math.Max(liveRemMin + 10, (int)Math.Round(liveRemMin * 1.7));
+
+                eta["elapsedSec"] = liveElapsedSec;
+                eta["etaMinSec"] = liveRemMin;
+                eta["etaMaxSec"] = liveRemMax;
+                eta["totalMinSec"] = liveElapsedSec + liveRemMin;
+                eta["totalMaxSec"] = liveElapsedSec + liveRemMax;
+            }
         }
 
         private static void WriteResponse(object id, object result, object error, JavaScriptSerializer serializer)
