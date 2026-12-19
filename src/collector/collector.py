@@ -584,11 +584,12 @@ def main() -> int:
             in_flight = state.setdefault("inFlightTools", {})
             t_start = int(in_flight.pop(t_id, state.get("currentToolStartMs", ts)) or ts)
             dur = max(0, min(BG_GAP_CAP_MS, ts - t_start))
-            state["toolTotalMs"] = int(state.get("toolTotalMs", 0)) + dur
             has_err = bool(payload.get("error"))
-            field = "cmdMs" if t_name == "run_command" else ("pluginMs" if (t_name.startswith("mcp_") or t_name in ("invoke_subagent", "run_workflow")) else "coreToolMs")
-            sub = "报错修复重试" if has_err else ("终端命令执行" if field == "cmdMs" else ("插件与子代理协同" if field == "pluginMs" else "文件与上下文工具"))
-            attribute_to_active_step(state, field, dur, sub, has_err)
+            if t_name != "schedule":
+                state["toolTotalMs"] = int(state.get("toolTotalMs", 0)) + dur
+                field = "cmdMs" if t_name == "run_command" else ("pluginMs" if (t_name.startswith("mcp_") or t_name in ("invoke_subagent", "run_workflow")) else "coreToolMs")
+                sub = "报错修复重试" if has_err else ("终端命令执行" if field == "cmdMs" else ("插件与子代理协同" if field == "pluginMs" else "文件与上下文工具"))
+                attribute_to_active_step(state, field, dur, sub, has_err)
             if has_err:
                 state["errorCount"] = int(state.get("errorCount", 0)) + 1
                 state["consecutiveErrors"] = int(state.get("consecutiveErrors", 0)) + 1

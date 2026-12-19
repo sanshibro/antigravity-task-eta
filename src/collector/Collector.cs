@@ -284,21 +284,27 @@ namespace AntigravityTaskEta
                 }
 
                 long durMs = ClampToolOrLlmDuration(nowMs - startMs);
-                state["toolTotalMs"] = GetLong(state, "toolTotalMs", 0L) + durMs;
-
-                string bucket = ClassifyPluginOrToolBucket(toolName);
-                AddBucketMs(state, bucket, durMs);
-
-                string stepField = "coreToolMs";
-                string subPhase = "文件与上下文工具";
-                if (toolName == "run_command") { stepField = "cmdMs"; subPhase = "终端命令执行"; }
-                else if (toolName.StartsWith("mcp_") || toolName == "invoke_subagent" || toolName == "run_workflow") { stepField = "pluginMs"; subPhase = "插件与子代理协同"; }
                 bool hasErr = !string.IsNullOrEmpty(errStr);
-                if (hasErr) subPhase = "报错修复重试";
-                AttributeToActiveStep(state, stepField, durMs, subPhase, hasErr);
 
-                string ewmaKey = BuildToolEwmaKey(toolName, toolArgs);
-                UpdateEwma(ewma, ewmaKey, durMs / 1000.0);
+                // Async standing timers ("schedule") fire PostToolUse when the multi-turn cron expires;
+                // never pollute foreground toolTotalMs / File coreToolMs / tool EWMA with multi-hour cron lifetimes!
+                if (toolName != "schedule")
+                {
+                    state["toolTotalMs"] = GetLong(state, "toolTotalMs", 0L) + durMs;
+
+                    string bucket = ClassifyPluginOrToolBucket(toolName);
+                    AddBucketMs(state, bucket, durMs);
+
+                    string stepField = "coreToolMs";
+                    string subPhase = "文件与上下文工具";
+                    if (toolName == "run_command") { stepField = "cmdMs"; subPhase = "终端命令执行"; }
+                    else if (toolName.StartsWith("mcp_") || toolName == "invoke_subagent" || toolName == "run_workflow") { stepField = "pluginMs"; subPhase = "插件与子代理协同"; }
+                    if (hasErr) subPhase = "报错修复重试";
+                    AttributeToActiveStep(state, stepField, durMs, subPhase, hasErr);
+
+                    string ewmaKey = BuildToolEwmaKey(toolName, toolArgs);
+                    UpdateEwma(ewma, ewmaKey, durMs / 1000.0);
+                }
 
                 if (hasErr)
                 {
