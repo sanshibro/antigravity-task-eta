@@ -126,7 +126,8 @@ namespace AntigravityTaskEta
                 }
                 else
                 {
-                    // Continuing an active multi-turn / background-woken mission!
+                    // Continuing an active multi-turn / background-woken mission: mark fresh waking turn start
+                    state["turnStartedAtMs"] = nowMs;
                     if (GetStr(state, "status", "") == "completed" || GetStr(state, "status", "") == "background_running" || GetStr(state, "status", "") == "paused_unfinished")
                     {
                         state["status"] = "running";
@@ -622,10 +623,10 @@ namespace AntigravityTaskEta
                 else if ((status == "done" || status == "skipped") && durationMs == 0L)
                 {
                     long sumTracked = llmMs + coreToolMs + cmdMs + pluginMs;
-                    long wallDur = startedAt > 0L ? ClampToolOrLlmDuration(nowMs - startedAt) : 0L;
-                    durationMs = Math.Max(sumTracked, wallDur);
+                    long turnStart = GetLong(state, "turnStartedAtMs", nowMs);
+                    long sameTurnWall = (startedAt >= turnStart && startedAt > 0L) ? Math.Max(0L, nowMs - startedAt) : 0L;
+                    durationMs = sumTracked > 0L ? Math.Max(sumTracked, sameTurnWall) : sameTurnWall;
                     subPhase = "已完成";
-                    // Online self-calibration: feed real completed step duration back into category EWMA!
                     if (status == "done" && durationMs >= 1500L && durationMs <= 600000L)
                     {
                         double defaultCatPrior = GetRawCategoryFallback(category);
@@ -668,11 +669,26 @@ namespace AntigravityTaskEta
         private static void RecomputeEta(Dictionary<string, object> state, Dictionary<string, object> ewma, long nowMs)
         {
             string status = GetStr(state, "status", "running");
+            int explicitTargetSec = (int)GetLong(state, "explicitTargetSec", 0L);
             long activeElapsedMs = GetLong(state, "activeElapsedMs", 0L);
-            double elapsedSec = activeElapsedMs / 1000.0;
+            long missionStartedAtMs = GetLong(state, "missionStartedAtMs", nowMs);
+
+            // For target-anchored / scheduled missions, compare wall-clock mission elapsed against wall-clock target!
+            long effectiveElapsedMs = activeElapsedMs;
+            if (explicitTargetSec > 0 && missionStartedAtMs > 0L && nowMs >= missionStartedAtMs)
+            {
+                long missionWallMs = nowMs - missionStartedAtMs;
+                if (missionWallMs <= BackgroundGapCapMs)
+                {
+                    effectiveElapsedMs = Math.Max(activeElapsedMs, missionWallMs);
+                    long agentMs = GetLong(state, "agentActiveMs", activeElapsedMs);
+                    state["backgroundElapsedMs"] = Math.Max(0L, effectiveElapsedMs - agentMs);
+                }
+            }
+
+            double elapsedSec = effectiveElapsedMs / 1000.0;
             int elapInt = (int)Math.Round(elapsedSec);
             long consecutiveErrors = GetLong(state, "consecutiveErrors", 0L);
-            int explicitTargetSec = (int)GetLong(state, "explicitTargetSec", 0L);
 
             if (status == "completed")
             {

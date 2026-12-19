@@ -31,8 +31,10 @@ $st = $parsed.structuredContent
 $eta = $st.eta
 
 $turnStartMs = [long]$st.turnStartedAtMs
-$missionStartMs = [long]$st.missionStartedAtMs
-$realTurnWallSec = [math]::Round(($nowMs - $turnStartMs) / 1000.0, 2)
+$missionStartMs = if ($st.missionStartedAtMs) { [long]$st.missionStartedAtMs } else { $turnStartMs }
+$expTargetSec = if ($st.explicitTargetSec) { [long]$st.explicitTargetSec } else { 0 }
+$refStartMs = if ($expTargetSec -gt 0 -and $missionStartMs -gt 0) { $missionStartMs } else { $turnStartMs }
+$realTurnWallSec = [math]::Round(($nowMs - $refStartMs) / 1000.0, 2)
 $displayedElapsedSec = [double]$eta.elapsedSec
 $clockDriftSec = [math]::Round($displayedElapsedSec - $realTurnWallSec, 2)
 

@@ -404,9 +404,16 @@ namespace AntigravityTaskEta
 
             long baseActive = state.ContainsKey("activeElapsedMs") && state["activeElapsedMs"] != null ? Convert.ToInt64(state["activeElapsedMs"]) : 0L;
             long liveActive = baseActive + inFlightMs;
-            state["activeElapsedMs"] = liveActive;
-
-            if (status == "background_running")
+            long expTarget = state.ContainsKey("explicitTargetSec") && state["explicitTargetSec"] != null ? Convert.ToInt64(state["explicitTargetSec"]) : 0L;
+            long missionStart = state.ContainsKey("missionStartedAtMs") && state["missionStartedAtMs"] != null ? Convert.ToInt64(state["missionStartedAtMs"]) : 0L;
+            if (expTarget > 0L && missionStart > 0L && nowMs >= missionStart && (nowMs - missionStart) <= 14400000L)
+            {
+                liveActive = Math.Max(liveActive, nowMs - missionStart);
+                long agentOnly = state.ContainsKey("agentActiveMs") && state["agentActiveMs"] != null ? Convert.ToInt64(state["agentActiveMs"]) : baseActive;
+                state["agentActiveMs"] = agentOnly + (status != "background_running" ? inFlightMs : 0L);
+                state["backgroundElapsedMs"] = Math.Max(0L, liveActive - Convert.ToInt64(state["agentActiveMs"]));
+            }
+            else if (status == "background_running")
             {
                 long baseBg = state.ContainsKey("backgroundElapsedMs") && state["backgroundElapsedMs"] != null ? Convert.ToInt64(state["backgroundElapsedMs"]) : 0L;
                 state["backgroundElapsedMs"] = baseBg + inFlightMs;
@@ -416,20 +423,22 @@ namespace AntigravityTaskEta
                 long baseAgent = state.ContainsKey("agentActiveMs") && state["agentActiveMs"] != null ? Convert.ToInt64(state["agentActiveMs"]) : 0L;
                 state["agentActiveMs"] = baseAgent + inFlightMs;
             }
+            state["activeElapsedMs"] = liveActive;
 
             var eta = state.ContainsKey("eta") ? state["eta"] as Dictionary<string, object> : null;
             if (eta != null)
             {
-                int inFlightSec = (int)Math.Round(inFlightMs / 1000.0);
                 int liveElapsedSec = (int)Math.Round(liveActive / 1000.0);
+                int prevSnapElapsed = eta.ContainsKey("elapsedSec") ? Convert.ToInt32(eta["elapsedSec"]) : liveElapsedSec;
+                int deltaElapsedSec = Math.Max(0, liveElapsedSec - prevSnapElapsed);
                 int oldRemMin = eta.ContainsKey("etaMinSec") ? Convert.ToInt32(eta["etaMinSec"]) : 15;
                 int oldRemMax = eta.ContainsKey("etaMaxSec") ? Convert.ToInt32(eta["etaMaxSec"]) : 45;
 
-                int liveRemMin = oldRemMin > inFlightSec
-                    ? (oldRemMin - inFlightSec)
-                    : Math.Max(5, (int)Math.Round((inFlightSec - oldRemMin) * 0.30) + 5);
-                int liveRemMax = oldRemMax > inFlightSec
-                    ? Math.Max(liveRemMin + 5, oldRemMax - inFlightSec)
+                int liveRemMin = oldRemMin > deltaElapsedSec
+                    ? (oldRemMin - deltaElapsedSec)
+                    : Math.Max(5, (int)Math.Round((deltaElapsedSec - oldRemMin) * 0.30) + 5);
+                int liveRemMax = oldRemMax > deltaElapsedSec
+                    ? Math.Max(liveRemMin + 5, oldRemMax - deltaElapsedSec)
                     : Math.Max(liveRemMin + 10, (int)Math.Round(liveRemMin * 1.7));
 
                 eta["elapsedSec"] = liveElapsedSec;
