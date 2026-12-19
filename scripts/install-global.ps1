@@ -33,6 +33,20 @@ foreach ($item in $itemsToCopy) {
     }
 }
 
+# On Windows global install, write the concrete absolute .exe path so fork/exec never depends on ${PLUGIN_ROOT} string interpolation
+$exePathJson = (Join-Path $targetDir "bin\eta-mcp-server.exe").Replace('\', '\\')
+$winMcpConfig = @"
+{
+  "mcpServers": {
+    "eta": {
+      "command": "$exePathJson",
+      "args": []
+    }
+  }
+}
+"@
+[System.IO.File]::WriteAllText((Join-Path $targetDir "mcp_config.json"), $winMcpConfig, (New-Object System.Text.UTF8Encoding($false)))
+
 Write-Host ""
 Write-Host "Installed 'Task ETA & Progress Bar' to: $targetDir" -ForegroundColor Green
 Write-Host "Next step: Restart Antigravity App (or click 'Restart to Update' at top-right) so 'Task ETA' appears under '... -> Plugins > Task ETA' and Left Sidebar 'Plugins -> Installed'." -ForegroundColor Cyan

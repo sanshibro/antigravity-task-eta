@@ -14,19 +14,31 @@ APP_URI = "ui://task-eta/app.html"
 
 
 def parse_cli_args(argv: list[str]) -> tuple[Path, Path]:
-    plugin_root = Path(os.environ.get("PLUGIN_ROOT") or Path(__file__).resolve().parents[2])
-    data_dir_str = os.environ.get("PLUGIN_DATA") or ""
+    env_root = os.environ.get("PLUGIN_ROOT", "").strip()
+    plugin_root = Path(env_root) if (env_root and "${" not in env_root) else Path(__file__).resolve().parents[2]
+    env_data = os.environ.get("PLUGIN_DATA", "").strip()
+    data_dir_str = env_data if "${" not in env_data else ""
     i = 0
     while i < len(argv):
         if argv[i] == "--plugin-root" and i + 1 < len(argv):
-            plugin_root = Path(argv[i + 1])
+            val = argv[i + 1]
+            if val and "${" not in val:
+                plugin_root = Path(val)
             i += 2
         elif argv[i] == "--data-dir" and i + 1 < len(argv):
-            data_dir_str = argv[i + 1]
+            val = argv[i + 1]
+            if val and "${" not in val:
+                data_dir_str = val
             i += 2
         else:
             i += 1
-    data_dir = Path(data_dir_str) if data_dir_str else (Path.home() / ".cache" / "antigravity-task-eta")
+    default_agy_data = Path.home() / ".gemini" / "antigravity" / "plugin_data" / "task-eta"
+    if data_dir_str:
+        data_dir = Path(data_dir_str)
+    elif default_agy_data.exists():
+        data_dir = default_agy_data
+    else:
+        data_dir = Path.home() / ".cache" / "antigravity-task-eta"
     return plugin_root, data_dir
 
 

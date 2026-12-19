@@ -287,11 +287,12 @@ def main() -> int:
         out = {}
         if evt == "PreInvocation":
             inv_num = int(payload.get("invocationNum", 0))
-            if inv_num == 0 and state.get("status") == "completed":
+            if inv_num == 0:
                 state["turnStartedAtMs"] = ts
                 state["activeElapsedMs"] = 0
                 state["consecutiveErrors"] = 0
                 state["status"] = "running"
+                state["steps"] = []
                 state["lastRenderedMilestoneKey"] = ""
             state["invocationCount"] = int(state.get("invocationCount", 0)) + 1
             state["currentInvocationStartMs"] = ts

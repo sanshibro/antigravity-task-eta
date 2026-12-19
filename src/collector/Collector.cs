@@ -141,13 +141,14 @@ namespace AntigravityTaskEta
             else if (hookEvent == "PreInvocation")
             {
                 int invNum = (int)GetLong(payload, "invocationNum", 0L);
-                if (invNum == 0 && GetStr(state, "status", "") == "completed")
+                if (invNum == 0)
                 {
-                    // New user turn inside an existing conversation: reset turn timer while keeping history
+                    // New user turn inside an existing conversation: reset turn timer and stale steps from previous turn
                     state["turnStartedAtMs"] = nowMs;
                     state["activeElapsedMs"] = 0L;
                     state["consecutiveErrors"] = 0L;
                     state["status"] = "running";
+                    state["steps"] = new ArrayList();
                     state["lastRenderedMilestoneKey"] = "";
                 }
                 state["invocationCount"] = GetLong(state, "invocationCount", 0L) + 1L;
@@ -393,10 +394,10 @@ namespace AntigravityTaskEta
                         if (string.IsNullOrEmpty(activeStepTitle))
                             activeStepTitle = GetStr(s, "title", "");
                         long stStart = GetLong(s, "startedAtMs", nowMs);
-                        double stElapsed = Math.Max(0.0, (nowMs - stStart) / 1000.0);
+                        double stElapsed = Math.Min(elapsedSec, Math.Max(0.0, (nowMs - stStart) / 1000.0));
                         double curRemMean = stElapsed < priorMean
                             ? (priorMean - stElapsed)
-                            : Math.Max(8.0, stElapsed * 0.35);
+                            : Math.Max(8.0, Math.Min(45.0, stElapsed * 0.35));
                         double curRemP80 = Math.Max(curRemMean * 1.6, priorP80 - stElapsed * 0.5);
                         remMeanSec += curRemMean;
                         remP80Sec += curRemP80;

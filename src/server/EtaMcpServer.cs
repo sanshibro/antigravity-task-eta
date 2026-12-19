@@ -16,19 +16,46 @@ namespace AntigravityTaskEta
             Console.InputEncoding = Encoding.UTF8;
             Console.OutputEncoding = new UTF8Encoding(false);
 
-            string pluginRoot = Environment.GetEnvironmentVariable("PLUGIN_ROOT") ?? AppDomain.CurrentDomain.BaseDirectory;
-            string dataDir = Environment.GetEnvironmentVariable("PLUGIN_DATA") ?? "";
+            string baseDir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\', '/');
+            string defaultRoot = Directory.Exists(Path.Combine(baseDir, "src"))
+                ? baseDir
+                : (Directory.GetParent(baseDir) != null ? Directory.GetParent(baseDir).FullName : baseDir);
+
+            string pluginRoot = Environment.GetEnvironmentVariable("PLUGIN_ROOT");
+            if (string.IsNullOrWhiteSpace(pluginRoot) || pluginRoot.Contains("${"))
+                pluginRoot = defaultRoot;
+
+            string dataDir = Environment.GetEnvironmentVariable("PLUGIN_DATA");
+            if (dataDir != null && dataDir.Contains("${"))
+                dataDir = "";
 
             for (int i = 0; i < args.Length; i++)
             {
-                if (args[i] == "--plugin-root" && i + 1 < args.Length) pluginRoot = args[++i];
-                else if (args[i] == "--data-dir" && i + 1 < args.Length) dataDir = args[++i];
+                if (args[i] == "--plugin-root" && i + 1 < args.Length)
+                {
+                    string val = args[++i];
+                    if (!string.IsNullOrWhiteSpace(val) && !val.Contains("${")) pluginRoot = val;
+                }
+                else if (args[i] == "--data-dir" && i + 1 < args.Length)
+                {
+                    string val = args[++i];
+                    if (!string.IsNullOrWhiteSpace(val) && !val.Contains("${")) dataDir = val;
+                }
             }
 
             if (string.IsNullOrWhiteSpace(dataDir))
             {
-                string localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-                dataDir = Path.Combine(localApp, "antigravity-task-eta");
+                string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                string agyPluginData = Path.Combine(userProfile, ".gemini", "antigravity", "plugin_data", "task-eta");
+                if (Directory.Exists(agyPluginData))
+                {
+                    dataDir = agyPluginData;
+                }
+                else
+                {
+                    string localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                    dataDir = Path.Combine(localApp, "antigravity-task-eta");
+                }
             }
 
             var serializer = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
@@ -100,9 +127,17 @@ namespace AntigravityTaskEta
                     }
                 };
             }
-            if (method == "ping")
+            if (method == "ping" || method == "logging/setLevel")
             {
                 return new Dictionary<string, object>();
+            }
+            if (method == "prompts/list")
+            {
+                return new Dictionary<string, object> { { "prompts", new object[0] } };
+            }
+            if (method == "resources/templates/list")
+            {
+                return new Dictionary<string, object> { { "resourceTemplates", new object[0] } };
             }
             if (method == "resources/list")
             {
