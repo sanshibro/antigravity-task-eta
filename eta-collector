@@ -1,5 +1,10 @@
 #!/usr/bin/env sh
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+if [ ! -x "$SCRIPT_DIR/bin/eta-mcp-server" ]; then
+  mkdir -p "$SCRIPT_DIR/bin" 2>/dev/null || true
+  ln -sf "../eta-mcp-server" "$SCRIPT_DIR/bin/eta-mcp-server" 2>/dev/null || cp "$SCRIPT_DIR/eta-mcp-server" "$SCRIPT_DIR/bin/eta-mcp-server" 2>/dev/null || true
+  chmod +x "$SCRIPT_DIR/bin/eta-mcp-server" 2>/dev/null || true
+fi
 if [ -x "$SCRIPT_DIR/bin/eta-collector" ]; then
   exec "$SCRIPT_DIR/bin/eta-collector"
 elif command -v python3 >/dev/null 2>&1; then

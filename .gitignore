@@ -1,4 +1,4 @@
-# Compiled native cache (auto-built on Windows via csc.exe or scripts/build-windows.ps1)
+# Per-OS runtime binaries & launchers (auto-generated on first run or build script)
 bin/
 
 # Python bytecode

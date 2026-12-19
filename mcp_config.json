@@ -1,7 +1,7 @@
 {
   "mcpServers": {
     "eta": {
-      "command": "${PLUGIN_ROOT}/eta-mcp-server",
+      "command": "${PLUGIN_ROOT}/bin/eta-mcp-server",
       "args": [
         "--data-dir",
         "${PLUGIN_DATA}",
