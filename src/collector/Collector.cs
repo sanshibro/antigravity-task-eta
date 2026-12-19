@@ -164,6 +164,7 @@ namespace AntigravityTaskEta
                 long durMs = ClampDuration(nowMs - startMs);
                 state["llmTotalMs"] = GetLong(state, "llmTotalMs", 0L) + durMs;
                 AddBucketMs(state, "LLM Thinking", durMs);
+                AttributeToActiveStep(state, "llmMs", durMs, "LLM 推理规划", false);
                 UpdateEwma(ewma, "model:" + modelName, durMs / 1000.0);
                 state["currentInvocationStartMs"] = 0L;
                 RecomputeEta(state, ewma, nowMs);
@@ -202,6 +203,14 @@ namespace AntigravityTaskEta
 
                 string bucket = ClassifyPluginOrToolBucket(toolName);
                 AddBucketMs(state, bucket, durMs);
+
+                string stepField = "coreToolMs";
+                string subPhase = "文件与上下文工具";
+                if (toolName == "run_command") { stepField = "cmdMs"; subPhase = "终端命令执行"; }
+                else if (toolName.StartsWith("mcp_") || toolName == "invoke_subagent" || toolName == "run_workflow") { stepField = "pluginMs"; subPhase = "插件与子代理协同"; }
+                bool hasErr = !string.IsNullOrEmpty(errStr);
+                if (hasErr) subPhase = "报错修复重试";
+                AttributeToActiveStep(state, stepField, durMs, subPhase, hasErr);
 
                 string ewmaKey = BuildToolEwmaKey(toolName, toolArgs);
                 UpdateEwma(ewma, ewmaKey, durMs / 1000.0);
@@ -284,11 +293,21 @@ namespace AntigravityTaskEta
 
                 long startedAt = 0L;
                 long durationMs = 0L;
+                long llmMs = 0L, coreToolMs = 0L, cmdMs = 0L, pluginMs = 0L, errCnt = 0L, toolCalls = 0L;
+                string subPhase = status == "done" ? "已完成" : (status == "in_progress" ? "准备执行" : "待执行");
                 if (prevMap.ContainsKey(title))
                 {
                     var old = prevMap[title];
                     startedAt = GetLong(old, "startedAtMs", 0L);
                     durationMs = GetLong(old, "durationMs", 0L);
+                    llmMs = GetLong(old, "llmMs", 0L);
+                    coreToolMs = GetLong(old, "coreToolMs", 0L);
+                    cmdMs = GetLong(old, "cmdMs", 0L);
+                    pluginMs = GetLong(old, "pluginMs", 0L);
+                    errCnt = GetLong(old, "errorCount", 0L);
+                    toolCalls = GetLong(old, "toolCalls", 0L);
+                    string oldSub = GetStr(old, "currentSubPhase", "");
+                    if (!string.IsNullOrEmpty(oldSub) && status == "in_progress") subPhase = oldSub;
                 }
 
                 if (status == "in_progress" && startedAt == 0L)
@@ -297,7 +316,10 @@ namespace AntigravityTaskEta
                 }
                 else if ((status == "done" || status == "skipped") && startedAt > 0L && durationMs == 0L)
                 {
-                    durationMs = ClampDuration(nowMs - startedAt);
+                    long sumTracked = llmMs + coreToolMs + cmdMs + pluginMs;
+                    long wallDur = ClampDuration(nowMs - startedAt);
+                    durationMs = sumTracked > 0 ? Math.Max(sumTracked, wallDur) : wallDur;
+                    subPhase = "已完成";
                 }
 
                 normalized.Add(new Dictionary<string, object>
@@ -305,8 +327,16 @@ namespace AntigravityTaskEta
                     { "title", title },
                     { "status", status },
                     { "category", category },
+                    { "categoryLabel", TranslateCategory(category) },
                     { "startedAtMs", startedAt },
-                    { "durationMs", durationMs }
+                    { "durationMs", durationMs },
+                    { "llmMs", llmMs },
+                    { "coreToolMs", coreToolMs },
+                    { "cmdMs", cmdMs },
+                    { "pluginMs", pluginMs },
+                    { "errorCount", errCnt },
+                    { "toolCalls", toolCalls },
+                    { "currentSubPhase", subPhase }
                 });
             }
             state["steps"] = normalized;
@@ -321,11 +351,15 @@ namespace AntigravityTaskEta
 
             if (status == "completed")
             {
+                int doneElapsed = (int)Math.Round(elapsedSec);
                 state["eta"] = new Dictionary<string, object>
                 {
                     { "progressPercent", 100 },
+                    { "elapsedSec", doneElapsed },
                     { "etaMinSec", 0 },
                     { "etaMaxSec", 0 },
+                    { "totalMinSec", doneElapsed },
+                    { "totalMaxSec", doneElapsed },
                     { "confidence", "high" },
                     { "mode", "completed" },
                     { "phaseLabel", "已完成" },
@@ -383,6 +417,7 @@ namespace AntigravityTaskEta
                     string cat = GetStr(s, "category", "default");
                     double priorMean = GetCategoryPriorMean(cat, ewma) * velocity;
                     double priorP80 = priorMean * 1.85;
+                    s["expectedSec"] = (int)Math.Max(5, Math.Round(priorMean));
                     weightedTotal += priorMean;
 
                     if (st == "done" || st == "skipped")
@@ -426,11 +461,18 @@ namespace AntigravityTaskEta
                     ? string.Format("{0}/{1} · {2}", Math.Min(totalCount, doneCount + 1), totalCount, activeStepTitle)
                     : string.Format("已完成 {0}/{1} 步", doneCount, totalCount);
 
+                int etaMin = (int)Math.Max(5, Math.Round(remMeanSec * 0.85));
+                int etaMax = (int)Math.Max(10, Math.Round(remP80Sec));
+                int elapInt = (int)Math.Round(elapsedSec);
+
                 state["eta"] = new Dictionary<string, object>
                 {
                     { "progressPercent", pct },
-                    { "etaMinSec", (int)Math.Max(5, Math.Round(remMeanSec * 0.85)) },
-                    { "etaMaxSec", (int)Math.Max(10, Math.Round(remP80Sec)) },
+                    { "elapsedSec", elapInt },
+                    { "etaMinSec", etaMin },
+                    { "etaMaxSec", etaMax },
+                    { "totalMinSec", elapInt + etaMin },
+                    { "totalMaxSec", elapInt + etaMax },
                     { "confidence", confidence },
                     { "velocityFactor", Math.Round(velocity, 2) },
                     { "doneSteps", doneCount },
@@ -466,11 +508,18 @@ namespace AntigravityTaskEta
                 fallbackConf = "medium";
             }
 
+            int fbMin = (int)Math.Max(5, Math.Round(remSurvivalMean * 0.8));
+            int fbMax = (int)Math.Max(15, Math.Round(remSurvivalP80));
+            int fbElapsed = (int)Math.Round(elapsedSec);
+
             state["eta"] = new Dictionary<string, object>
             {
                 { "progressPercent", fallbackPct },
-                { "etaMinSec", (int)Math.Max(5, Math.Round(remSurvivalMean * 0.8)) },
-                { "etaMaxSec", (int)Math.Max(15, Math.Round(remSurvivalP80)) },
+                { "elapsedSec", fbElapsed },
+                { "etaMinSec", fbMin },
+                { "etaMaxSec", fbMax },
+                { "totalMinSec", fbElapsed + fbMin },
+                { "totalMaxSec", fbElapsed + fbMax },
                 { "confidence", fallbackConf },
                 { "mode", "trajectory_survival" },
                 { "phaseLabel", inferredPhase },
@@ -513,16 +562,20 @@ namespace AntigravityTaskEta
             string phase = GetStr(eta, "phaseLabel", "执行中");
             int minSec = (int)GetLong(eta, "etaMinSec", 15L);
             int maxSec = (int)GetLong(eta, "etaMaxSec", 45L);
+            int totMinSec = (int)GetLong(eta, "totalMinSec", elapsedSec + minSec);
+            int totMaxSec = (int)GetLong(eta, "totalMaxSec", elapsedSec + maxSec);
             string conf = TranslateConfidence(GetStr(eta, "confidence", "medium"));
             string statusIcon = GetStr(state, "status", "running") == "retrying" ? "⚠️" : "⏳";
 
             string markdown = string.Format(
-                "{0} **任务进度** `{1}` **{2}%** ({3}) · 已耗时 **{4}** · 预计剩余 **~{5} – {6}** *(置信度: {7})*",
+                "{0} **任务进度** `{1}` **{2}%** ({3}) · 已耗时 **{4}** / 预计总耗时 **~{5}–{6}** · 剩余 **~{7}–{8}** *(置信度: {9})*",
                 statusIcon,
                 bar,
                 pct,
                 phase,
                 FormatDuration((int)elapsedSec),
+                FormatDuration(totMinSec),
+                FormatDuration(totMaxSec),
                 FormatDuration(minSec),
                 FormatDuration(maxSec),
                 conf
@@ -655,6 +708,33 @@ namespace AntigravityTaskEta
             if (c == "high") return "高";
             if (c == "low") return "低";
             return "中";
+        }
+
+        private static string TranslateCategory(string cat)
+        {
+            if (cat == "research") return "调研探索";
+            if (cat == "coding") return "编码实现";
+            if (cat == "verification") return "构建测试";
+            if (cat == "deployment") return "部署发布";
+            return "通用执行";
+        }
+
+        private static void AttributeToActiveStep(Dictionary<string, object> state, string field, long durMs, string subPhase, bool isError)
+        {
+            var steps = state.ContainsKey("steps") ? state["steps"] as ArrayList : null;
+            if (steps == null || steps.Count == 0) return;
+            foreach (object item in steps)
+            {
+                var s = item as Dictionary<string, object>;
+                if (s != null && GetStr(s, "status", "") == "in_progress")
+                {
+                    s[field] = GetLong(s, field, 0L) + durMs;
+                    if (field != "llmMs") s["toolCalls"] = GetLong(s, "toolCalls", 0L) + 1L;
+                    if (isError) s["errorCount"] = GetLong(s, "errorCount", 0L) + 1L;
+                    s["currentSubPhase"] = subPhase;
+                    break;
+                }
+            }
         }
 
         private static Dictionary<string, object> CreateInitialState(string convId, string modelName, long nowMs)

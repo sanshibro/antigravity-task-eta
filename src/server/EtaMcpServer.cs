@@ -290,7 +290,9 @@ namespace AntigravityTaskEta
                     string bar = eta != null && eta.ContainsKey("progressBar") ? Convert.ToString(eta["progressBar"]) : "░░░░░░░░░░░░░░░░";
                     int minSec = eta != null && eta.ContainsKey("etaMinSec") ? Convert.ToInt32(eta["etaMinSec"]) : 0;
                     int maxSec = eta != null && eta.ContainsKey("etaMaxSec") ? Convert.ToInt32(eta["etaMaxSec"]) : 0;
-                    string summary = string.Format("Progress: [{0}] {1}% | ETA: ~{2}s - {3}s", bar, pct, minSec, maxSec);
+                    int totMinSec = eta != null && eta.ContainsKey("totalMinSec") ? Convert.ToInt32(eta["totalMinSec"]) : minSec;
+                    int totMaxSec = eta != null && eta.ContainsKey("totalMaxSec") ? Convert.ToInt32(eta["totalMaxSec"]) : maxSec;
+                    string summary = string.Format("Progress: [{0}] {1}% | Total Est: ~{2}s - {3}s | Remaining: ~{4}s - {5}s", bar, pct, totMinSec, totMaxSec, minSec, maxSec);
 
                     return new Dictionary<string, object>
                     {

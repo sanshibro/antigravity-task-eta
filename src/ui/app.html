@@ -144,17 +144,19 @@
 
     /* Step Waterfall List */
     .step-item {
+      padding: 9px 0;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+      font-size: 13px;
+    }
+    .step-item:last-child { border-bottom: none; }
+    .step-top {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 7px 0;
-      border-bottom: 1px solid rgba(148, 163, 184, 0.12);
-      font-size: 13px;
       gap: 10px;
     }
-    .step-item:last-child { border-bottom: none; }
     .step-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
-    .step-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .step-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
     .badge-cat {
       font-size: 10.5px;
       padding: 1px 6px;
@@ -162,6 +164,28 @@
       background: rgba(148, 163, 184, 0.16);
       color: var(--text-secondary);
       flex-shrink: 0;
+    }
+    .step-sub {
+      margin-top: 5px;
+      padding-left: 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .step-sub-meta {
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--text-secondary);
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .mini-bar {
+      display: flex;
+      height: 5px;
+      border-radius: 999px;
+      overflow: hidden;
+      background: var(--bg-tertiary);
     }
 
     /* Stacked Plugin Telemetry Bar */
@@ -199,7 +223,7 @@
     </div>
 
     <div class="meta-row">
-      <span>完成度: <strong id="pctText">12%</strong> · 已耗时: <strong id="elapsedText">0s</strong></span>
+      <span>完成度: <strong id="pctText">12%</strong> · 已耗时: <strong id="elapsedText">0s</strong> · 预计总耗时: <strong id="totalEstText">计算中</strong></span>
       <span>置信度: <strong id="confText">中</strong> · 模型: <strong id="modelText">auto</strong></span>
     </div>
   </div>
@@ -266,6 +290,11 @@
       document.getElementById("phaseTitle").textContent = eta.phaseLabel || data.currentActivity || "执行中";
       document.getElementById("pctText").textContent = pct + "%";
       document.getElementById("elapsedText").textContent = formatSec(elapsedSec);
+      const totMin = Number(eta.totalMinSec != null ? eta.totalMinSec : (elapsedSec + Number(eta.etaMinSec || 0)));
+      const totMax = Number(eta.totalMaxSec != null ? eta.totalMaxSec : (elapsedSec + Number(eta.etaMaxSec || 0)));
+      document.getElementById("totalEstText").textContent = status === "completed"
+        ? formatSec(elapsedSec)
+        : ("~" + formatSec(totMin) + "–" + formatSec(totMax));
       document.getElementById("modelText").textContent = data.modelName || "auto";
 
       const confMap = { high: "高", medium: "中", low: "低" };
@@ -284,10 +313,39 @@
       if (steps.length > 0) {
         stepsList.innerHTML = steps.map((s) => {
           const icon = s.status === "done" ? "✅" : s.status === "in_progress" ? "🔄" : s.status === "failed" ? "❌" : "⬜";
-          const dur = s.durationMs > 0 ? formatSec(s.durationMs / 1000) : (s.status === "in_progress" ? "进行中" : "待执行");
+          const llmS = Math.round(Number(s.llmMs || 0) / 1000);
+          const coreS = Math.round(Number(s.coreToolMs || 0) / 1000);
+          const cmdS = Math.round(Number(s.cmdMs || 0) / 1000);
+          const plgS = Math.round(Number(s.pluginMs || 0) / 1000);
+          const trackedTotal = Number(s.llmMs || 0) + Number(s.coreToolMs || 0) + Number(s.cmdMs || 0) + Number(s.pluginMs || 0);
+          const dur = s.durationMs > 0 ? formatSec(s.durationMs / 1000) : (s.status === "in_progress" ? ("已用 " + formatSec(trackedTotal / 1000)) : ("预计 ~" + formatSec(s.expectedSec || 25)));
+          const catText = s.categoryLabel || s.category || "步骤";
+          const subPhase = s.currentSubPhase || (s.status === "done" ? "已完成" : "待执行");
+          const errBadge = Number(s.errorCount || 0) > 0 ? (" · ⚠ 重试 " + s.errorCount + "次") : "";
+
+          let barHtml = "";
+          if (trackedTotal > 0) {
+            const parts = [
+              { v: Number(s.llmMs || 0), c: "#38bdf8", l: "LLM" },
+              { v: Number(s.coreToolMs || 0), c: "#34d399", l: "文件" },
+              { v: Number(s.cmdMs || 0), c: "#fbbf24", l: "命令" },
+              { v: Number(s.pluginMs || 0), c: "#a78bfa", l: "插件" }
+            ].filter(p => p.v > 0);
+            barHtml = `<div class="mini-bar">${parts.map(p => `<div style="width:${Math.max(4, (p.v / trackedTotal) * 100)}%;background:${p.c}" title="${p.l}"></div>`).join("")}</div>`;
+          }
+
           return `<div class="step-item">
-            <div class="step-left"><span>${icon}</span><span class="step-title">${escapeHtml(s.title || "")}</span></div>
-            <span class="badge-cat">${escapeHtml(s.category || "step")} · ${dur}</span>
+            <div class="step-top">
+              <div class="step-left"><span>${icon}</span><span class="step-title">${escapeHtml(s.title || "")}</span></div>
+              <span class="badge-cat">${escapeHtml(catText)} · ${dur}</span>
+            </div>
+            <div class="step-sub">
+              <div class="step-sub-meta">
+                <span>阶段: ${escapeHtml(subPhase)}${errBadge}</span>
+                <span>LLM ${llmS}s · 文件 ${coreS}s · 命令 ${cmdS}s · 插件 ${plgS}s</span>
+              </div>
+              ${barHtml}
+            </div>
           </div>`;
         }).join("");
       }

@@ -26,6 +26,18 @@ $itemsToCopy = @(
     "src"
 )
 
+# Clean stale .old binaries from prior hot-upgrades if unlocked
+Get-ChildItem (Join-Path $targetDir "bin") -Filter "*.old" -ErrorAction SilentlyContinue | ForEach-Object {
+    Remove-Item $_.FullName -Force -ErrorAction SilentlyContinue
+}
+
+# Windows allows renaming a running .exe so a new version can be copied into place seamlessly
+$liveServerExe = Join-Path $targetDir "bin\eta-mcp-server.exe"
+if (Test-Path $liveServerExe) {
+    $oldName = "eta-mcp-server.exe." + [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + ".old"
+    try { Rename-Item -Path $liveServerExe -NewName $oldName -Force -ErrorAction Stop } catch { }
+}
+
 foreach ($item in $itemsToCopy) {
     $srcPath = Join-Path $repoRoot $item
     if (Test-Path $srcPath) {
