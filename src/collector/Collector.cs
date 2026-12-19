@@ -253,7 +253,7 @@ namespace AntigravityTaskEta
 
                 state["currentActivity"] = DescribeToolActivity(toolName, toolArgs);
 
-                InspectToolForExplicitTarget(state, toolName, toolArgs);
+                InspectToolForExplicitTarget(state, toolName, toolArgs, nowMs);
 
                 if (toolName == "update_steps")
                 {
@@ -503,10 +503,14 @@ namespace AntigravityTaskEta
             return bestSec;
         }
 
-        private static void InspectToolForExplicitTarget(Dictionary<string, object> state, string toolName, Dictionary<string, object> toolArgs)
+        private static void InspectToolForExplicitTarget(Dictionary<string, object> state, string toolName, Dictionary<string, object> toolArgs, long nowMs)
         {
             if (toolArgs == null) return;
             int curTarget = (int)GetLong(state, "explicitTargetSec", 0L);
+            long missionStart = GetLong(state, "missionStartedAtMs", nowMs);
+            int launchOffsetSec = missionStart > 0L && nowMs > missionStart
+                ? (int)Math.Min(86400L, (nowMs - missionStart) / 1000L)
+                : 0;
 
             if (toolName == "run_command")
             {
@@ -527,16 +531,19 @@ namespace AntigravityTaskEta
                 }
 
                 long notifTimeout = GetLong(toolArgs, "NotificationTimeoutSeconds", 0L);
-                // Only treat NotificationTimeoutSeconds >= 180s (3+ min) as an explicit long-running job target
                 if (cmdTarget == 0 && notifTimeout >= 180 && notifTimeout <= 86400)
                 {
                     cmdTarget = (int)notifTimeout;
                 }
 
-                if (cmdTarget > curTarget)
+                if (cmdTarget > 0)
                 {
-                    state["explicitTargetSec"] = cmdTarget;
-                    state["explicitTargetSource"] = "command_timeout";
+                    int totalMissionTarget = launchOffsetSec + cmdTarget;
+                    if (totalMissionTarget > curTarget)
+                    {
+                        state["explicitTargetSec"] = totalMissionTarget;
+                        state["explicitTargetSource"] = "command_timeout";
+                    }
                 }
             }
             else if (toolName == "schedule")
@@ -558,10 +565,14 @@ namespace AntigravityTaskEta
                     }
                 }
 
-                if (schedTarget > curTarget)
+                if (schedTarget > 0)
                 {
-                    state["explicitTargetSec"] = schedTarget;
-                    state["explicitTargetSource"] = "schedule";
+                    int totalMissionTarget = launchOffsetSec + schedTarget;
+                    if (totalMissionTarget > curTarget)
+                    {
+                        state["explicitTargetSec"] = totalMissionTarget;
+                        state["explicitTargetSource"] = "schedule";
+                    }
                 }
             }
         }
