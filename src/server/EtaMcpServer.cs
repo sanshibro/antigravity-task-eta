@@ -1,0 +1,360 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+using System.Web.Script.Serialization;
+
+namespace AntigravityTaskEta
+{
+    public static class EtaMcpServer
+    {
+        private const string AppUri = "ui://task-eta/app.html";
+
+        public static int Main(string[] args)
+        {
+            Console.InputEncoding = Encoding.UTF8;
+            Console.OutputEncoding = new UTF8Encoding(false);
+
+            string pluginRoot = Environment.GetEnvironmentVariable("PLUGIN_ROOT") ?? AppDomain.CurrentDomain.BaseDirectory;
+            string dataDir = Environment.GetEnvironmentVariable("PLUGIN_DATA") ?? "";
+
+            for (int i = 0; i < args.Length; i++)
+            {
+                if (args[i] == "--plugin-root" && i + 1 < args.Length) pluginRoot = args[++i];
+                else if (args[i] == "--data-dir" && i + 1 < args.Length) dataDir = args[++i];
+            }
+
+            if (string.IsNullOrWhiteSpace(dataDir))
+            {
+                string localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                dataDir = Path.Combine(localApp, "antigravity-task-eta");
+            }
+
+            var serializer = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
+            using (var reader = new StreamReader(Console.OpenStandardInput(), Encoding.UTF8))
+            {
+                string line;
+                while ((line = reader.ReadLine()) != null)
+                {
+                    if (string.IsNullOrWhiteSpace(line)) continue;
+                    Dictionary<string, object> req;
+                    try
+                    {
+                        req = serializer.Deserialize<Dictionary<string, object>>(line);
+                    }
+                    catch
+                    {
+                        continue;
+                    }
+                    if (req == null) continue;
+
+                    string method = req.ContainsKey("method") && req["method"] != null ? Convert.ToString(req["method"]) : "";
+                    bool hasId = req.ContainsKey("id");
+                    object id = hasId ? req["id"] : null;
+                    var reqParams = req.ContainsKey("params") ? req["params"] as Dictionary<string, object> : null;
+
+                    if (!hasId)
+                    {
+                        continue;
+                    }
+
+                    try
+                    {
+                        object result = HandleMethod(method, reqParams, pluginRoot, dataDir, serializer);
+                        WriteResponse(id, result, null, serializer);
+                    }
+                    catch (Exception ex)
+                    {
+                        WriteResponse(id, null, new Dictionary<string, object>
+                        {
+                            { "code", -32601 },
+                            { "message", ex.Message }
+                        }, serializer);
+                    }
+                }
+            }
+            return 0;
+        }
+
+        private static object HandleMethod(string method, Dictionary<string, object> reqParams, string pluginRoot, string dataDir, JavaScriptSerializer serializer)
+        {
+            if (method == "initialize")
+            {
+                return new Dictionary<string, object>
+                {
+                    { "protocolVersion", "2025-03-26" },
+                    {
+                        "capabilities", new Dictionary<string, object>
+                        {
+                            { "tools", new Dictionary<string, object>() },
+                            { "resources", new Dictionary<string, object>() }
+                        }
+                    },
+                    {
+                        "serverInfo", new Dictionary<string, object>
+                        {
+                            { "name", "antigravity-task-eta" },
+                            { "version", "0.1.0" }
+                        }
+                    }
+                };
+            }
+            if (method == "ping")
+            {
+                return new Dictionary<string, object>();
+            }
+            if (method == "resources/list")
+            {
+                return new Dictionary<string, object>
+                {
+                    {
+                        "resources", new object[]
+                        {
+                            new Dictionary<string, object>
+                            {
+                                { "uri", AppUri },
+                                { "name", "Task ETA & Progress Bar Dashboard" },
+                                { "mimeType", "text/html;profile=mcp-app" },
+                                {
+                                    "_meta", new Dictionary<string, object>
+                                    {
+                                        { "ui", new Dictionary<string, object> { { "prefersBorder", false } } },
+                                        { "com.google.antigravity/ui", new Dictionary<string, object> { { "scrollable", false } } }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                };
+            }
+            if (method == "resources/read")
+            {
+                string htmlPath = Path.Combine(pluginRoot, "src", "ui", "app.html");
+                string html = File.Exists(htmlPath)
+                    ? File.ReadAllText(htmlPath, Encoding.UTF8)
+                    : "<html><body>Task ETA UI file not found.</body></html>";
+                return new Dictionary<string, object>
+                {
+                    {
+                        "contents", new object[]
+                        {
+                            new Dictionary<string, object>
+                            {
+                                { "uri", AppUri },
+                                { "mimeType", "text/html;profile=mcp-app" },
+                                { "text", html }
+                            }
+                        }
+                    }
+                };
+            }
+            if (method == "tools/list")
+            {
+                return new Dictionary<string, object>
+                {
+                    {
+                        "tools", new object[]
+                        {
+                            new Dictionary<string, object>
+                            {
+                                { "name", "open_task_eta" },
+                                { "title", "Task ETA Progress Bar" },
+                                { "description", "Opens the interactive Task ETA & Progress Bar widget showing live completion percentage, remaining time (P50-P80), step waterfall, and cross-plugin latency breakdown." },
+                                {
+                                    "inputSchema", new Dictionary<string, object>
+                                    {
+                                        { "type", "object" },
+                                        {
+                                            "properties", new Dictionary<string, object>
+                                            {
+                                                { "conversationId", new Dictionary<string, object> { { "type", "string" }, { "description", "Optional conversation ID (defaults to latest active session)." } } }
+                                            }
+                                        }
+                                    }
+                                },
+                                {
+                                    "_meta", new Dictionary<string, object>
+                                    {
+                                        { "ui", new Dictionary<string, object> { { "resourceUri", AppUri }, { "visibility", new[] { "model", "app" } } } },
+                                        {
+                                            "com.google.antigravity/ui", new Dictionary<string, object>
+                                            {
+                                                {
+                                                    "entrypoints", new object[]
+                                                    {
+                                                        new Dictionary<string, object> { { "type", "aux_pane" }, { "title", "Task ETA" } },
+                                                        new Dictionary<string, object> { { "type", "global" }, { "title", "Task ETA" } }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                            new Dictionary<string, object>
+                            {
+                                { "name", "eta_get_live_state" },
+                                { "title", "Get Live Task ETA State" },
+                                { "description", "Returns live task progress bar metrics, remaining time estimate, and plugin/tool latency breakdown." },
+                                {
+                                    "inputSchema", new Dictionary<string, object>
+                                    {
+                                        { "type", "object" },
+                                        {
+                                            "properties", new Dictionary<string, object>
+                                            {
+                                                { "conversationId", new Dictionary<string, object> { { "type", "string" } } }
+                                            }
+                                        }
+                                    }
+                                },
+                                {
+                                    "_meta", new Dictionary<string, object>
+                                    {
+                                        { "ui", new Dictionary<string, object> { { "visibility", new[] { "model", "app" } } } }
+                                    }
+                                }
+                            },
+                            new Dictionary<string, object>
+                            {
+                                { "name", "eta_report_progress" },
+                                { "title", "Report External Sub-Step Progress" },
+                                { "description", "Open interoperability endpoint allowing external workflows, long-running scripts, or partner plugins to push exact sub-step progress (0-100%) into the Task ETA progress bar." },
+                                {
+                                    "inputSchema", new Dictionary<string, object>
+                                    {
+                                        { "type", "object" },
+                                        {
+                                            "properties", new Dictionary<string, object>
+                                            {
+                                                { "conversationId", new Dictionary<string, object> { { "type", "string" } } },
+                                                { "percent", new Dictionary<string, object> { { "type", "integer" }, { "minimum", 0 }, { "maximum", 100 } } },
+                                                { "label", new Dictionary<string, object> { { "type", "string" } } }
+                                            }
+                                        },
+                                        { "required", new[] { "percent", "label" } }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                };
+            }
+            if (method == "tools/call")
+            {
+                string toolName = reqParams != null && reqParams.ContainsKey("name") ? Convert.ToString(reqParams["name"]) : "";
+                var toolArgs = reqParams != null && reqParams.ContainsKey("arguments") ? reqParams["arguments"] as Dictionary<string, object> : new Dictionary<string, object>();
+
+                if (toolName == "open_task_eta" || toolName == "eta_get_live_state")
+                {
+                    string convId = toolArgs != null && toolArgs.ContainsKey("conversationId") ? Convert.ToString(toolArgs["conversationId"]) : "";
+                    var state = LoadLatestOrSpecificState(dataDir, convId, serializer);
+                    var eta = state.ContainsKey("eta") ? state["eta"] as Dictionary<string, object> : null;
+                    int pct = eta != null && eta.ContainsKey("progressPercent") ? Convert.ToInt32(eta["progressPercent"]) : 0;
+                    string bar = eta != null && eta.ContainsKey("progressBar") ? Convert.ToString(eta["progressBar"]) : "░░░░░░░░░░░░░░░░";
+                    int minSec = eta != null && eta.ContainsKey("etaMinSec") ? Convert.ToInt32(eta["etaMinSec"]) : 0;
+                    int maxSec = eta != null && eta.ContainsKey("etaMaxSec") ? Convert.ToInt32(eta["etaMaxSec"]) : 0;
+                    string summary = string.Format("Progress: [{0}] {1}% | ETA: ~{2}s - {3}s", bar, pct, minSec, maxSec);
+
+                    return new Dictionary<string, object>
+                    {
+                        { "content", new object[] { new Dictionary<string, object> { { "type", "text" }, { "text", summary } } } },
+                        { "structuredContent", state }
+                    };
+                }
+                if (toolName == "eta_report_progress")
+                {
+                    string convId = ResolveActiveConversationId(dataDir, toolArgs != null && toolArgs.ContainsKey("conversationId") ? Convert.ToString(toolArgs["conversationId"]) : "", serializer);
+                    int pct = toolArgs != null && toolArgs.ContainsKey("percent") ? Convert.ToInt32(toolArgs["percent"]) : 50;
+                    string label = toolArgs != null && toolArgs.ContainsKey("label") ? Convert.ToString(toolArgs["label"]) : "External progress";
+
+                    string extDir = Path.Combine(dataDir, "external_progress");
+                    Directory.CreateDirectory(extDir);
+                    var extObj = new Dictionary<string, object>
+                    {
+                        { "percent", Math.Max(0, Math.Min(100, pct)) },
+                        { "label", label },
+                        { "updatedAtMs", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() }
+                    };
+                    File.WriteAllText(Path.Combine(extDir, convId + ".json"), serializer.Serialize(extObj), new UTF8Encoding(false));
+
+                    return new Dictionary<string, object>
+                    {
+                        { "content", new object[] { new Dictionary<string, object> { { "type", "text" }, { "text", "Updated external sub-step progress to " + pct + "% (" + label + ")." } } } }
+                    };
+                }
+            }
+
+            throw new Exception("Method not found: " + method);
+        }
+
+        private static string ResolveActiveConversationId(string dataDir, string requestedId, JavaScriptSerializer serializer)
+        {
+            if (!string.IsNullOrWhiteSpace(requestedId)) return requestedId;
+            string latestPath = Path.Combine(dataDir, "state", "_latest.json");
+            if (File.Exists(latestPath))
+            {
+                try
+                {
+                    var d = serializer.Deserialize<Dictionary<string, object>>(File.ReadAllText(latestPath, Encoding.UTF8));
+                    if (d != null && d.ContainsKey("latestConversationId"))
+                        return Convert.ToString(d["latestConversationId"]);
+                }
+                catch { }
+            }
+            return "default";
+        }
+
+        private static Dictionary<string, object> LoadLatestOrSpecificState(string dataDir, string requestedId, JavaScriptSerializer serializer)
+        {
+            string convId = ResolveActiveConversationId(dataDir, requestedId, serializer);
+            string statePath = Path.Combine(dataDir, "state", convId + ".json");
+            if (File.Exists(statePath))
+            {
+                try
+                {
+                    var d = serializer.Deserialize<Dictionary<string, object>>(File.ReadAllText(statePath, Encoding.UTF8));
+                    if (d != null) return d;
+                }
+                catch { }
+            }
+            return new Dictionary<string, object>
+            {
+                { "conversationId", convId },
+                { "status", "running" },
+                { "activeElapsedMs", 0 },
+                { "modelName", "auto" },
+                { "currentActivity", "等待新任务开始" },
+                {
+                    "eta", new Dictionary<string, object>
+                    {
+                        { "progressPercent", 0 },
+                        { "etaMinSec", 0 },
+                        { "etaMaxSec", 0 },
+                        { "confidence", "medium" },
+                        { "phaseLabel", "空闲 / 等待首个步骤" },
+                        { "progressBar", "░░░░░░░░░░░░░░░░" }
+                    }
+                },
+                { "steps", new ArrayList() },
+                { "pluginBreakdownMs", new Dictionary<string, object>() }
+            };
+        }
+
+        private static void WriteResponse(object id, object result, object error, JavaScriptSerializer serializer)
+        {
+            var resp = new Dictionary<string, object>
+            {
+                { "jsonrpc", "2.0" },
+                { "id", id }
+            };
+            if (error != null) resp["error"] = error;
+            else resp["result"] = result;
+            byte[] bytes = Encoding.UTF8.GetBytes(serializer.Serialize(resp) + "\n");
+            Stream stdout = Console.OpenStandardOutput();
+            stdout.Write(bytes, 0, bytes.Length);
+            stdout.Flush();
+        }
+    }
+}

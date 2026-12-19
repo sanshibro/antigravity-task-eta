@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Antigravity Task ETA & Progress Bar</title>
+  <style>
+    :root {
+      --bg-primary: var(--color-background-primary, #0f172a);
+      --bg-secondary: var(--color-background-secondary, #1e293b);
+      --bg-tertiary: var(--color-background-tertiary, #334155);
+      --text-primary: var(--color-text-primary, #f8fafc);
+      --text-secondary: var(--color-text-secondary, #94a3b8);
+      --border-primary: var(--color-border-primary, #334155);
+      --accent-blue: #38bdf8;
+      --accent-emerald: #34d399;
+      --accent-amber: #fbbf24;
+      --accent-purple: #a78bfa;
+      --font: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg-primary);
+      color: var(--text-primary);
+      font-family: var(--font);
+      padding: 16px;
+      line-height: 1.5;
+    }
+
+    .card {
+      background: var(--bg-secondary);
+      border: 1px solid var(--border-primary);
+      border-radius: 14px;
+      padding: 16px;
+      margin-bottom: 12px;
+    }
+
+    .header-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 10px;
+      gap: 8px;
+    }
+
+    .title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 600;
+      font-size: 15px;
+    }
+
+    .status-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: var(--accent-blue);
+      box-shadow: 0 0 8px var(--accent-blue);
+      animation: pulse 1.8s infinite ease-in-out;
+    }
+    .status-dot.retrying { background: var(--accent-amber); box-shadow: 0 0 8px var(--accent-amber); }
+    .status-dot.completed { background: var(--accent-emerald); box-shadow: none; animation: none; }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(0.88); }
+    }
+
+    .eta-pill {
+      font-size: 12.5px;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(56, 189, 248, 0.14);
+      color: var(--accent-blue);
+      border: 1px solid rgba(56, 189, 248, 0.3);
+      white-space: nowrap;
+    }
+    .eta-pill.completed {
+      background: rgba(52, 211, 153, 0.15);
+      color: var(--accent-emerald);
+      border-color: rgba(52, 211, 153, 0.35);
+    }
+
+    /* Main Progress Bar */
+    .progress-track {
+      width: 100%;
+      height: 16px;
+      background: var(--bg-tertiary);
+      border-radius: 999px;
+      overflow: hidden;
+      position: relative;
+      margin: 10px 0;
+    }
+
+    .progress-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, var(--accent-blue), var(--accent-emerald));
+      transition: width 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+      position: relative;
+    }
+    .progress-fill.retrying {
+      background: linear-gradient(90deg, #f59e0b, #fbbf24);
+    }
+    .progress-fill::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(
+        90deg,
+        transparent 0%,
+        rgba(255, 255, 255, 0.25) 50%,
+        transparent 100%
+      );
+      animation: shimmer 2s infinite;
+    }
+    .progress-fill.completed::after { display: none; }
+
+    @keyframes shimmer {
+      0% { transform: translateX(-100%); }
+      100% { transform: translateX(100%); }
+    }
+
+    .meta-row {
+      display: flex;
+      justify-content: space-between;
+      font-size: 12px;
+      color: var(--text-secondary);
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .section-title {
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-secondary);
+      margin-bottom: 10px;
+      font-weight: 600;
+    }
+
+    /* Step Waterfall List */
+    .step-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 7px 0;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+      font-size: 13px;
+      gap: 10px;
+    }
+    .step-item:last-child { border-bottom: none; }
+    .step-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .step-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .badge-cat {
+      font-size: 10.5px;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: rgba(148, 163, 184, 0.16);
+      color: var(--text-secondary);
+      flex-shrink: 0;
+    }
+
+    /* Stacked Plugin Telemetry Bar */
+    .stacked-bar {
+      display: flex;
+      height: 10px;
+      border-radius: 999px;
+      overflow: hidden;
+      background: var(--bg-tertiary);
+      margin-bottom: 10px;
+    }
+    .legend-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+      gap: 6px;
+      font-size: 11.5px;
+      color: var(--text-secondary);
+    }
+    .legend-item { display: flex; align-items: center; gap: 6px; }
+    .legend-swatch { width: 8px; height: 8px; border-radius: 2px; flex-shrink: 0; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="header-row">
+      <div class="title-wrap">
+        <span id="statusDot" class="status-dot"></span>
+        <span id="phaseTitle">等待任务进度数据…</span>
+      </div>
+      <span id="etaPill" class="eta-pill">计算中…</span>
+    </div>
+
+    <div class="progress-track">
+      <div id="progressFill" class="progress-fill" style="width: 12%"></div>
+    </div>
+
+    <div class="meta-row">
+      <span>完成度: <strong id="pctText">12%</strong> · 已耗时: <strong id="elapsedText">0s</strong></span>
+      <span>置信度: <strong id="confText">中</strong> · 模型: <strong id="modelText">auto</strong></span>
+    </div>
+  </div>
+
+  <div class="card" id="stepsCard">
+    <div class="section-title">任务步骤进度 (Step Breakdown)</div>
+    <div id="stepsList">
+      <div class="step-item"><span style="color:var(--text-secondary)">当前任务暂未声明步骤清单，已启用轨迹生存分析估算</span></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="section-title">跨插件与工具耗时分布 (Plugin &amp; Tool Telemetry)</div>
+    <div id="stackedBar" class="stacked-bar"></div>
+    <div id="legendGrid" class="legend-grid"></div>
+  </div>
+
+  <script>
+    // Minimal SEP-1865 MCP Apps JSON-RPC postMessage client (zero external CDN fetches)
+    let rpcId = 1;
+    const pending = new Map();
+
+    function sendRpc(method, params) {
+      const id = rpcId++;
+      window.parent.postMessage({ jsonrpc: "2.0", id, method, params }, "*");
+      return new Promise((resolve, reject) => {
+        pending.set(id, { resolve, reject });
+        setTimeout(() => {
+          if (pending.has(id)) {
+            pending.delete(id);
+            reject(new Error("RPC timeout"));
+          }
+        }, 4000);
+      });
+    }
+
+    function sendNotification(method, params) {
+      window.parent.postMessage({ jsonrpc: "2.0", method, params }, "*");
+    }
+
+    function formatSec(s) {
+      s = Math.max(0, Math.round(Number(s) || 0));
+      if (s < 60) return s + "s";
+      const m = Math.floor(s / 60), rem = s % 60;
+      return rem > 0 ? (m + "m " + rem + "s") : (m + "m");
+    }
+
+    const PALETTE = ["#38bdf8", "#34d399", "#a78bfa", "#fbbf24", "#f472b6", "#fb923c"];
+
+    function renderState(data) {
+      if (!data || typeof data !== "object") return;
+      const eta = data.eta || {};
+      const status = data.status || "running";
+      const pct = Math.max(0, Math.min(100, Number(eta.progressPercent || 0)));
+      const elapsedSec = Math.round(Number(data.activeElapsedMs || 0) / 1000);
+
+      const dot = document.getElementById("statusDot");
+      const fill = document.getElementById("progressFill");
+      const pill = document.getElementById("etaPill");
+      dot.className = "status-dot " + (status === "completed" ? "completed" : status === "retrying" ? "retrying" : "");
+      fill.className = "progress-fill " + (status === "completed" ? "completed" : status === "retrying" ? "retrying" : "");
+      fill.style.width = pct + "%";
+
+      document.getElementById("phaseTitle").textContent = eta.phaseLabel || data.currentActivity || "执行中";
+      document.getElementById("pctText").textContent = pct + "%";
+      document.getElementById("elapsedText").textContent = formatSec(elapsedSec);
+      document.getElementById("modelText").textContent = data.modelName || "auto";
+
+      const confMap = { high: "高", medium: "中", low: "低" };
+      document.getElementById("confText").textContent = confMap[eta.confidence] || "中";
+
+      if (status === "completed") {
+        pill.className = "eta-pill completed";
+        pill.textContent = "已完成 · 总耗时 " + formatSec(elapsedSec);
+      } else {
+        pill.className = "eta-pill";
+        pill.textContent = "预计剩余 ~" + formatSec(eta.etaMinSec || 10) + " – " + formatSec(eta.etaMaxSec || 30);
+      }
+
+      const steps = Array.isArray(data.steps) ? data.steps : [];
+      const stepsList = document.getElementById("stepsList");
+      if (steps.length > 0) {
+        stepsList.innerHTML = steps.map((s) => {
+          const icon = s.status === "done" ? "✅" : s.status === "in_progress" ? "🔄" : s.status === "failed" ? "❌" : "⬜";
+          const dur = s.durationMs > 0 ? formatSec(s.durationMs / 1000) : (s.status === "in_progress" ? "进行中" : "待执行");
+          return `<div class="step-item">
+            <div class="step-left"><span>${icon}</span><span class="step-title">${escapeHtml(s.title || "")}</span></div>
+            <span class="badge-cat">${escapeHtml(s.category || "step")} · ${dur}</span>
+          </div>`;
+        }).join("");
+      }
+
+      const bd = data.pluginBreakdownMs || {};
+      const entries = Object.entries(bd).filter(([, v]) => Number(v) > 0);
+      const totalBd = entries.reduce((acc, [, v]) => acc + Number(v), 0);
+      const stackedBar = document.getElementById("stackedBar");
+      const legendGrid = document.getElementById("legendGrid");
+      if (totalBd > 0) {
+        stackedBar.innerHTML = entries.map(([k, v], idx) => {
+          const w = Math.max(2, (Number(v) / totalBd) * 100);
+          return `<div style="width:${w}%;background:${PALETTE[idx % PALETTE.length]}" title="${escapeHtml(k)}"></div>`;
+        }).join("");
+        legendGrid.innerHTML = entries.map(([k, v], idx) => {
+          const share = Math.round((Number(v) / totalBd) * 100);
+          return `<div class="legend-item">
+            <span class="legend-swatch" style="background:${PALETTE[idx % PALETTE.length]}"></span>
+            <span>${escapeHtml(k)}: ${formatSec(Number(v) / 1000)} (${share}%)</span>
+          </div>`;
+        }).join("");
+      }
+    }
+
+    function escapeHtml(str) {
+      return String(str).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    }
+
+    function applyHostStyles(ctx) {
+      if (!ctx) return;
+      if (ctx.styles && ctx.styles.variables) {
+        for (const [k, v] of Object.entries(ctx.styles.variables)) {
+          if (v) document.documentElement.style.setProperty(k, v);
+        }
+      }
+    }
+
+    window.addEventListener("message", (event) => {
+      const msg = event.data;
+      if (!msg || msg.jsonrpc !== "2.0") return;
+      if (msg.id && pending.has(msg.id)) {
+        const { resolve, reject } = pending.get(msg.id);
+        pending.delete(msg.id);
+        msg.error ? reject(msg.error) : resolve(msg.result);
+        return;
+      }
+      if (msg.method === "ui/notifications/tool-result" && msg.params) {
+        renderState(msg.params.structuredContent || msg.params);
+      } else if (msg.method === "ui/notifications/host-context-changed") {
+        applyHostStyles(msg.params);
+      }
+    });
+
+    async function boot() {
+      try {
+        const initRes = await sendRpc("ui/initialize", {
+          protocolVersion: "2025-03-26",
+          appInfo: { name: "Antigravity Task ETA", version: "0.1.0" },
+          appCapabilities: {}
+        });
+        applyHostStyles(initRes && initRes.hostContext);
+        sendNotification("ui/notifications/initialized", {});
+      } catch (_) {}
+
+      setInterval(async () => {
+        try {
+          const res = await sendRpc("tools/call", { name: "eta_get_live_state", arguments: {} });
+          if (res && res.structuredContent) renderState(res.structuredContent);
+        } catch (_) {}
+      }, 2000);
+    }
+
+    boot();
+  </script>
+</body>
+</html>

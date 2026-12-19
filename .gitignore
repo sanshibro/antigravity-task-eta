@@ -1,0 +1,12 @@
+# Compiled native cache (auto-built on Windows via csc.exe or scripts/build-windows.ps1)
+bin/
+
+# Python bytecode
+__pycache__/
+*.py[cod]
+
+# Temporary & runtime state
+*.tmp
+.eta-data/
+.DS_Store
+Thumbs.db

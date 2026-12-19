@@ -1,0 +1,136 @@
+{
+  "schemaVersion": "1.0.0",
+  "description": "Default latency priors (in seconds) for Antigravity core tools and mainstream Marketplace plugins. Automatically calibrated via local EWMA as real tasks complete.",
+  "models": {
+    "flash_lite": { "invocationMeanSec": 2.2, "invocationP80Sec": 4.0 },
+    "flash": { "invocationMeanSec": 4.5, "invocationP80Sec": 8.0 },
+    "pro": { "invocationMeanSec": 9.5, "invocationP80Sec": 18.0 },
+    "default": { "invocationMeanSec": 7.0, "invocationP80Sec": 14.0 }
+  },
+  "stepCategories": {
+    "research": {
+      "keywords": ["调研", "探索", "分析", "检查", "读取", "research", "inspect", "explore", "analyze", "audit", "search", "check"],
+      "meanSec": 18.0,
+      "p80Sec": 35.0
+    },
+    "coding": {
+      "keywords": ["编写", "实现", "修改", "重构", "创建", "设计", "implement", "write", "edit", "refactor", "create", "scaffold", "build ui"],
+      "meanSec": 35.0,
+      "p80Sec": 65.0
+    },
+    "verification": {
+      "keywords": ["测试", "构建", "编译", "验证", "仿真", "求解", "test", "build", "compile", "verify", "lint", "fea", "simulate"],
+      "meanSec": 45.0,
+      "p80Sec": 95.0
+    },
+    "deployment": {
+      "keywords": ["部署", "推送", "发布", "打包", "deploy", "push", "publish", "release", "ship"],
+      "meanSec": 28.0,
+      "p80Sec": 55.0
+    },
+    "default": {
+      "keywords": [],
+      "meanSec": 25.0,
+      "p80Sec": 50.0
+    }
+  },
+  "coreTools": {
+    "read_file": { "meanSec": 0.4, "p80Sec": 1.0 },
+    "write_file": { "meanSec": 0.8, "p80Sec": 1.8 },
+    "edit_file": { "meanSec": 0.9, "p80Sec": 2.0 },
+    "search_web": { "meanSec": 3.5, "p80Sec": 6.5 },
+    "search_marketplace": { "meanSec": 1.5, "p80Sec": 3.0 },
+    "run_command": { "meanSec": 8.0, "p80Sec": 25.0 },
+    "invoke_subagent": { "meanSec": 35.0, "p80Sec": 90.0 },
+    "run_workflow": { "meanSec": 60.0, "p80Sec": 150.0 }
+  },
+  "pluginNamespaces": {
+    "mcp_cad_cad_": {
+      "pluginName": "CAD & Simulation (GemCAD)",
+      "defaultMeanSec": 6.0,
+      "defaultP80Sec": 15.0,
+      "heavyToolPatterns": {
+        "fea": { "meanSec": 45.0, "p80Sec": 120.0 },
+        "render": { "meanSec": 18.0, "p80Sec": 40.0 },
+        "simulation": { "meanSec": 20.0, "p80Sec": 50.0 },
+        "viewer_open": { "meanSec": 2.5, "p80Sec": 5.0 }
+      }
+    },
+    "mcp_netlify_": {
+      "pluginName": "Netlify",
+      "defaultMeanSec": 4.0,
+      "defaultP80Sec": 10.0,
+      "heavyToolPatterns": {
+        "deploy": { "meanSec": 35.0, "p80Sec": 75.0 },
+        "agent-runner": { "meanSec": 45.0, "p80Sec": 110.0 }
+      }
+    },
+    "mcp_vercel": {
+      "pluginName": "Vercel",
+      "defaultMeanSec": 4.5,
+      "defaultP80Sec": 12.0,
+      "heavyToolPatterns": {
+        "deploy": { "meanSec": 35.0, "p80Sec": 80.0 }
+      }
+    },
+    "mcp_cloudflare": {
+      "pluginName": "Cloudflare",
+      "defaultMeanSec": 3.5,
+      "defaultP80Sec": 9.0,
+      "heavyToolPatterns": {
+        "deploy": { "meanSec": 22.0, "p80Sec": 45.0 }
+      }
+    },
+    "mcp_supabase": {
+      "pluginName": "Supabase",
+      "defaultMeanSec": 3.0,
+      "defaultP80Sec": 8.0,
+      "heavyToolPatterns": {
+        "migration": { "meanSec": 12.0, "p80Sec": 28.0 },
+        "branch": { "meanSec": 18.0, "p80Sec": 40.0 }
+      }
+    },
+    "mcp_chrome-devtools": {
+      "pluginName": "Chrome DevTools",
+      "defaultMeanSec": 4.0,
+      "defaultP80Sec": 10.0,
+      "heavyToolPatterns": {
+        "performance": { "meanSec": 15.0, "p80Sec": 30.0 },
+        "navigate": { "meanSec": 5.5, "p80Sec": 12.0 }
+      }
+    },
+    "mcp_context7": {
+      "pluginName": "Context7",
+      "defaultMeanSec": 2.2,
+      "defaultP80Sec": 4.5
+    },
+    "mcp_linear": {
+      "pluginName": "Linear",
+      "defaultMeanSec": 1.8,
+      "defaultP80Sec": 4.0
+    },
+    "mcp_notion": {
+      "pluginName": "Notion",
+      "defaultMeanSec": 2.5,
+      "defaultP80Sec": 5.5
+    },
+    "mcp_obsidian": {
+      "pluginName": "Obsidian",
+      "defaultMeanSec": 1.2,
+      "defaultP80Sec": 3.0
+    },
+    "mcp_zapier": {
+      "pluginName": "Zapier",
+      "defaultMeanSec": 4.5,
+      "defaultP80Sec": 11.0
+    },
+    "mcp_harness": {
+      "pluginName": "Harness",
+      "defaultMeanSec": 6.0,
+      "defaultP80Sec": 18.0,
+      "heavyToolPatterns": {
+        "pipeline": { "meanSec": 30.0, "p80Sec": 90.0 }
+      }
+    }
+  }
+}

@@ -1,0 +1,11 @@
+#!/usr/bin/env sh
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+if [ -x "$SCRIPT_DIR/bin/eta-collector" ]; then
+  exec "$SCRIPT_DIR/bin/eta-collector"
+elif command -v python3 >/dev/null 2>&1; then
+  exec python3 "$SCRIPT_DIR/src/collector/collector.py"
+elif command -v python >/dev/null 2>&1; then
+  exec python "$SCRIPT_DIR/src/collector/collector.py"
+else
+  printf '{}\n'
+fi
