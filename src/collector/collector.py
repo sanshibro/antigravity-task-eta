@@ -28,8 +28,6 @@ def resolve_data_dir(artifact_dir: str) -> Path:
     plugin_data = os.environ.get("PLUGIN_DATA", "").strip()
     if plugin_data:
         return Path(plugin_data)
-    if artifact_dir:
-        return Path(artifact_dir) / "scratch" / "task-eta"
     return Path.home() / ".cache" / "antigravity-task-eta"
 
 

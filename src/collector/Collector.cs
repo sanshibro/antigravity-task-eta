@@ -729,9 +729,10 @@ namespace AntigravityTaskEta
         {
             string pluginData = Environment.GetEnvironmentVariable("PLUGIN_DATA");
             if (!string.IsNullOrWhiteSpace(pluginData)) return pluginData;
-            if (!string.IsNullOrWhiteSpace(artifactDir)) return Path.Combine(artifactDir, "scratch", "task-eta");
             string localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            return Path.Combine(localApp, "antigravity-task-eta");
+            if (!string.IsNullOrWhiteSpace(localApp)) return Path.Combine(localApp, "antigravity-task-eta");
+            if (!string.IsNullOrWhiteSpace(artifactDir)) return Path.Combine(artifactDir, "scratch", "task-eta");
+            return Path.Combine(Path.GetTempPath(), "antigravity-task-eta");
         }
 
         private static string SanitizeId(string id)
