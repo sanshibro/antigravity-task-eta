@@ -1,12 +1,13 @@
-# Antigravity Task ETA Stress & Soak Test Report
+# Antigravity Task ETA Stress & Soak Test Report (v0.2 Mission-Level Total ETA)
 
 - **Status**: COMPLETED
-- **Updated**: 2026-12-20 00:26:03
-- **Elapsed**: 15.4s / 15s
-- **Completed Simulated Multi-Step Workflows**: 9
-- **Total Hook Events Processed**: 198
-- **Hook Latency (ms)**: P50 = **62ms** | P95 = **72.3ms** | P99 = **78.1ms**
+- **Updated**: 2026-12-20 00:37:05
+- **Elapsed**: 12.4s / 12s
+- **Completed Multi-Turn Workflows**: 7
+- **Total Hook Events Processed**: 176
+- **Hook Latency (ms)**: P50 = **61.6ms** | P95 = **64.6ms** | P99 = **67.3ms**
 - **JSON Contract Errors**: 0
-- **Zero-Token Inline Progress Bars Emitted**: 27
-- **MCP Server Live State Checks**: 9 passed / 0 failed
-- **Per-Step Phase Attribution Checks**: 9 / 9 passed
+- **Hierarchical Zero-Token Progress Bars Emitted**: 13
+- **Cross-Turn Wakeup Continuity & Clean Reset Assertions**: 2 / 2 passed
+- **Explicit Long-Task Target & Initial Baseline Assertions**: 1 / 1 passed
+- **MCP Server Live State & Total ETA Checks**: 7 passed / 0 failed

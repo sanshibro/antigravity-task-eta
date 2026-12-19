@@ -1,15 +1,18 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
 
 namespace AntigravityTaskEta
 {
     public static class Collector
     {
-        private const long IdleGapCapMs = 120000; // Exclude >120s human approval pauses
+        private const long IdleGapCapMs = 120000;          // Exclude >120s human idle gaps when fully idle
+        private const long BackgroundGapCapMs = 14400000;  // Allow up to 4h wall-clock accumulation while background tasks run
 
         public static int Main(string[] args)
         {
@@ -60,7 +63,6 @@ namespace AntigravityTaskEta
             }
             catch
             {
-                // Always fail open with valid empty JSON so we never block agent execution
                 string evt = GetStr(payload, "hookEventName", "");
                 if (evt == "PreToolUse")
                     WriteUtf8Line("{\"decision\":\"allow\"}");
@@ -89,6 +91,7 @@ namespace AntigravityTaskEta
             string hookEvent = GetStr(payload, "hookEventName", "");
             string modelName = GetStr(payload, "modelName", "auto");
             string artifactDir = GetStr(payload, "artifactDirectoryPath", "");
+            string lastUserInput = GetStr(payload, "lastUserInput", "").Trim();
 
             string dataDir = ResolveDataDir(artifactDir);
             string stateDir = Path.Combine(dataDir, "state");
@@ -107,19 +110,73 @@ namespace AntigravityTaskEta
 
             if (state.Count == 0 || hookEvent == "SessionStart")
             {
-                state = CreateInitialState(convId, modelName, nowMs);
+                state = CreateInitialState(convId, modelName, nowMs, lastUserInput);
             }
 
             state["modelName"] = modelName;
+
+            // Evaluate mission continuation vs true new mission reset BEFORE accumulating delta
+            int invNum = (int)GetLong(payload, "invocationNum", 0L);
+            if (hookEvent == "PreInvocation" && invNum == 0)
+            {
+                bool shouldReset = ShouldStartNewMission(state, lastUserInput, nowMs);
+                if (shouldReset)
+                {
+                    ResetStateForNewMission(state, nowMs, lastUserInput);
+                }
+                else
+                {
+                    // Continuing an active multi-turn / background-woken mission!
+                    if (GetStr(state, "status", "") == "completed" || GetStr(state, "status", "") == "background_running" || GetStr(state, "status", "") == "paused_unfinished")
+                    {
+                        state["status"] = "running";
+                    }
+                    if (!string.IsNullOrEmpty(lastUserInput))
+                    {
+                        state["lastUserInput"] = lastUserInput;
+                    }
+                }
+            }
+
+            // Detect explicit target duration from user input if present
+            if (!string.IsNullOrEmpty(lastUserInput))
+            {
+                int parsedPromptTarget = ParseExplicitTargetSeconds(lastUserInput);
+                if (parsedPromptTarget > 0)
+                {
+                    int curTarget = (int)GetLong(state, "explicitTargetSec", 0L);
+                    if (parsedPromptTarget > curTarget)
+                    {
+                        state["explicitTargetSec"] = parsedPromptTarget;
+                        state["explicitTargetSource"] = "user_prompt";
+                    }
+                }
+            }
+
+            // Accumulate elapsed time: preserve wall-clock delta during active background work
             long prevUpdated = GetLong(state, "updatedAtMs", nowMs);
             long deltaMs = Math.Max(0L, nowMs - prevUpdated);
-            if (deltaMs <= IdleGapCapMs && GetStr(state, "status", "running") != "completed")
+            string prevStatus = GetStr(state, "status", "running");
+            bool bgActive = GetBool(state, "backgroundActive", false);
+
+            if (prevStatus != "completed")
             {
-                state["activeElapsedMs"] = GetLong(state, "activeElapsedMs", 0L) + deltaMs;
+                if (deltaMs <= IdleGapCapMs)
+                {
+                    state["activeElapsedMs"] = GetLong(state, "activeElapsedMs", 0L) + deltaMs;
+                    state["agentActiveMs"] = GetLong(state, "agentActiveMs", 0L) + deltaMs;
+                }
+                else if (bgActive && deltaMs <= BackgroundGapCapMs)
+                {
+                    // Background task / soak test / scheduled patrol was actively running
+                    state["activeElapsedMs"] = GetLong(state, "activeElapsedMs", 0L) + deltaMs;
+                    state["backgroundElapsedMs"] = GetLong(state, "backgroundElapsedMs", 0L) + deltaMs;
+                    AttributeToActiveStep(state, "cmdMs", deltaMs, "后台长任务执行", false);
+                }
             }
             state["updatedAtMs"] = nowMs;
 
-            // Check optional external progress file from partner scripts/plugins
+            // Optional external sub-step progress file
             string extPath = Path.Combine(extDir, convId + ".json");
             if (File.Exists(extPath))
             {
@@ -140,17 +197,6 @@ namespace AntigravityTaskEta
             }
             else if (hookEvent == "PreInvocation")
             {
-                int invNum = (int)GetLong(payload, "invocationNum", 0L);
-                if (invNum == 0)
-                {
-                    // New user turn inside an existing conversation: reset turn timer and stale steps from previous turn
-                    state["turnStartedAtMs"] = nowMs;
-                    state["activeElapsedMs"] = 0L;
-                    state["consecutiveErrors"] = 0L;
-                    state["status"] = "running";
-                    state["steps"] = new ArrayList();
-                    state["lastRenderedMilestoneKey"] = "";
-                }
                 state["invocationCount"] = GetLong(state, "invocationCount", 0L) + 1L;
                 state["currentInvocationStartMs"] = nowMs;
                 state["currentActivity"] = "LLM 思考与规划中";
@@ -181,13 +227,14 @@ namespace AntigravityTaskEta
                 state["currentToolStartMs"] = nowMs;
                 state["currentActivity"] = DescribeToolActivity(toolName, toolArgs);
 
+                InspectToolForExplicitTarget(state, toolName, toolArgs);
+
                 if (toolName == "update_steps")
                 {
                     IngestUpdateSteps(state, toolArgs, nowMs);
                 }
 
                 RecomputeEta(state, ewma, nowMs);
-                // Pure non-intrusive observer: never overwrite arguments or block other plugins
                 outputJson = "{\"decision\":\"allow\"}";
             }
             else if (hookEvent == "PostToolUse")
@@ -215,7 +262,7 @@ namespace AntigravityTaskEta
                 string ewmaKey = BuildToolEwmaKey(toolName, toolArgs);
                 UpdateEwma(ewma, ewmaKey, durMs / 1000.0);
 
-                if (!string.IsNullOrEmpty(errStr))
+                if (hasErr)
                 {
                     state["errorCount"] = GetLong(state, "errorCount", 0L) + 1L;
                     state["consecutiveErrors"] = GetLong(state, "consecutiveErrors", 0L) + 1L;
@@ -240,11 +287,33 @@ namespace AntigravityTaskEta
             else if (hookEvent == "Stop")
             {
                 string reason = GetStr(payload, "terminationReason", "NO_TOOL_CALL");
-                state["status"] = "completed";
+                bool fullyIdle = GetBool(payload, "fullyIdle", true);
+                bool hasUnfinished = HasUnfinishedSteps(state);
+
                 state["terminationReason"] = reason;
-                state["currentActivity"] = "任务已完成";
-                long totalTurnSec = Math.Max(1L, GetLong(state, "activeElapsedMs", 1000L) / 1000L);
-                UpdateEwma(ewma, "turn_total:" + modelName, (double)totalTurnSec);
+                state["backgroundActive"] = !fullyIdle;
+
+                if (!fullyIdle)
+                {
+                    state["status"] = "background_running";
+                    state["currentActivity"] = "后台任务 / 定时巡检持续运行中";
+                }
+                else if (hasUnfinished)
+                {
+                    state["status"] = "paused_unfinished";
+                    state["currentActivity"] = "阶段暂停（等待下一步指令或确认）";
+                }
+                else
+                {
+                    state["status"] = "completed";
+                    state["currentActivity"] = "整场任务已完成";
+                    long totalTurnSec = Math.Max(1L, GetLong(state, "activeElapsedMs", 1000L) / 1000L);
+                    if (GetLong(state, "explicitTargetSec", 0L) == 0L)
+                    {
+                        UpdateEwma(ewma, "turn_total:" + modelName, (double)totalTurnSec);
+                    }
+                }
+
                 RecomputeEta(state, ewma, nowMs);
                 outputJson = "{\"decision\":\"stop\"}";
             }
@@ -258,6 +327,199 @@ namespace AntigravityTaskEta
             }, serializer);
 
             return outputJson;
+        }
+
+        private static bool ShouldStartNewMission(Dictionary<string, object> state, string newUserInput, long nowMs)
+        {
+            if (GetLong(state, "invocationCount", 0L) == 0L && GetLong(state, "toolCallCount", 0L) == 0L)
+            {
+                // Brand-new session before any work ran
+                return false;
+            }
+
+            bool bgActive = GetBool(state, "backgroundActive", false);
+            if (bgActive)
+            {
+                // Background command / subagent / schedule timer is still active -> preserve mission!
+                return false;
+            }
+
+            if (HasUnfinishedSteps(state))
+            {
+                // Structured steps still have pending / in_progress items -> preserve mission!
+                return false;
+            }
+
+            long explicitTarget = GetLong(state, "explicitTargetSec", 0L);
+            long activeElapsedSec = GetLong(state, "activeElapsedMs", 0L) / 1000L;
+            if (explicitTarget > 0 && activeElapsedSec < (long)(explicitTarget * 0.90))
+            {
+                // Still inside an explicit target-duration mission window unless previous mission fully completed without background tasks
+                string st = GetStr(state, "status", "");
+                if (st != "completed") return false;
+            }
+
+            string prevInput = GetStr(state, "lastUserInput", "").Trim();
+            if (string.IsNullOrEmpty(newUserInput) || newUserInput == prevInput)
+            {
+                // System / timer / subagent wakeup without a new user message -> preserve mission!
+                return false;
+            }
+
+            // Previous mission was completed & fully idle, and user sent a brand-new request -> start fresh mission!
+            return true;
+        }
+
+        private static void ResetStateForNewMission(Dictionary<string, object> state, long nowMs, string newUserInput)
+        {
+            state["missionStartedAtMs"] = nowMs;
+            state["turnStartedAtMs"] = nowMs;
+            state["activeElapsedMs"] = 0L;
+            state["agentActiveMs"] = 0L;
+            state["backgroundElapsedMs"] = 0L;
+            state["llmTotalMs"] = 0L;
+            state["toolTotalMs"] = 0L;
+            state["invocationCount"] = 0L;
+            state["toolCallCount"] = 0L;
+            state["errorCount"] = 0L;
+            state["consecutiveErrors"] = 0L;
+            state["backgroundActive"] = false;
+            state["status"] = "running";
+            state["steps"] = new ArrayList();
+            state["pluginBreakdownMs"] = new Dictionary<string, object>();
+            state["externalProgress"] = new Dictionary<string, object>();
+            state["explicitTargetSec"] = 0L;
+            state["explicitTargetSource"] = "";
+            state["initialTotalMinSec"] = 0L;
+            state["initialTotalMaxSec"] = 0L;
+            state["baselineRank"] = 0L;
+            state["lastRenderedMilestoneKey"] = "";
+            state["lastUserInput"] = newUserInput ?? "";
+        }
+
+        private static bool HasUnfinishedSteps(Dictionary<string, object> state)
+        {
+            var steps = state.ContainsKey("steps") ? state["steps"] as ArrayList : null;
+            if (steps == null || steps.Count == 0) return false;
+            foreach (object item in steps)
+            {
+                var s = item as Dictionary<string, object>;
+                if (s == null) continue;
+                string st = GetStr(s, "status", "pending");
+                if (st != "done" && st != "skipped") return true;
+            }
+            return false;
+        }
+
+        public static int ParseExplicitTargetSeconds(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return 0;
+            string s = text.ToLowerInvariant();
+            int bestSec = 0;
+
+            // Common Chinese natural expressions
+            if (s.Contains("半个小时") || s.Contains("半小时")) bestSec = Math.Max(bestSec, 1800);
+            if (s.Contains("一个半小时") || s.Contains("一小时半")) bestSec = Math.Max(bestSec, 5400);
+            else if (s.Contains("一个小时") || s.Contains("一小时")) bestSec = Math.Max(bestSec, 3600);
+            if (s.Contains("两个小时") || s.Contains("两小时") || s.Contains("二小时")) bestSec = Math.Max(bestSec, 7200);
+            if (s.Contains("三个小时") || s.Contains("三小时")) bestSec = Math.Max(bestSec, 10800);
+
+            var cnMinMap = new Dictionary<string, int>
+            {
+                { "十分钟", 600 }, { "十五分钟", 900 }, { "二十分钟", 1200 },
+                { "三十分钟", 1800 }, { "四十五分钟", 2700 }, { "六十分钟", 3600 }, { "九十分钟", 5400 }
+            };
+            foreach (var kv in cnMinMap)
+            {
+                if (s.Contains(kv.Key)) bestSec = Math.Max(bestSec, kv.Value);
+            }
+
+            // Numeric hours: e.g. "1小时", "1.5 小时", "2 hours", "1hr"
+            foreach (Match m in Regex.Matches(s, @"(\d+(?:\.\d+)?)\s*(?:个)?(?:小时|钟头|hours?|hrs?\b)"))
+            {
+                double v;
+                if (double.TryParse(m.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out v))
+                {
+                    int sec = (int)Math.Round(v * 3600.0);
+                    if (sec >= 60 && sec <= 86400) bestSec = Math.Max(bestSec, sec);
+                }
+            }
+
+            // Numeric minutes: e.g. "60分钟", "45 min", "30 minutes"
+            foreach (Match m in Regex.Matches(s, @"(\d+(?:\.\d+)?)\s*(?:分钟|min(?:ute)?s?\b)"))
+            {
+                double v;
+                if (double.TryParse(m.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out v))
+                {
+                    int sec = (int)Math.Round(v * 60.0);
+                    if (sec >= 60 && sec <= 86400) bestSec = Math.Max(bestSec, sec);
+                }
+            }
+
+            return bestSec;
+        }
+
+        private static void InspectToolForExplicitTarget(Dictionary<string, object> state, string toolName, Dictionary<string, object> toolArgs)
+        {
+            if (toolArgs == null) return;
+            int curTarget = (int)GetLong(state, "explicitTargetSec", 0L);
+
+            if (toolName == "run_command")
+            {
+                string cmd = GetStr(toolArgs, "CommandLine", "");
+                int cmdTarget = 0;
+
+                Match mMin = Regex.Match(cmd, @"-DurationMinutes\s+(\d+)", RegexOptions.IgnoreCase);
+                if (mMin.Success)
+                {
+                    int mins = Convert.ToInt32(mMin.Groups[1].Value);
+                    if (mins > 0 && mins <= 1440) cmdTarget = Math.Max(cmdTarget, mins * 60);
+                }
+                Match mSec = Regex.Match(cmd, @"-DurationSeconds\s+(\d+)", RegexOptions.IgnoreCase);
+                if (mSec.Success)
+                {
+                    int secs = Convert.ToInt32(mSec.Groups[1].Value);
+                    if (secs >= 120 && secs <= 86400) cmdTarget = Math.Max(cmdTarget, secs);
+                }
+
+                long notifTimeout = GetLong(toolArgs, "NotificationTimeoutSeconds", 0L);
+                // Only treat NotificationTimeoutSeconds >= 180s (3+ min) as an explicit long-running job target
+                if (cmdTarget == 0 && notifTimeout >= 180 && notifTimeout <= 86400)
+                {
+                    cmdTarget = (int)notifTimeout;
+                }
+
+                if (cmdTarget > curTarget)
+                {
+                    state["explicitTargetSec"] = cmdTarget;
+                    state["explicitTargetSource"] = "command_timeout";
+                }
+            }
+            else if (toolName == "schedule")
+            {
+                long durSec = GetLong(toolArgs, "DurationSeconds", 0L);
+                int schedTarget = (durSec >= 120 && durSec <= 86400) ? (int)durSec : 0;
+
+                string cron = GetStr(toolArgs, "CronExpression", "").Trim();
+                long maxIter = GetLong(toolArgs, "MaxIterations", 0L);
+                if (!string.IsNullOrEmpty(cron) && maxIter > 0)
+                {
+                    Match mCron = Regex.Match(cron, @"^\*/(\d+)\s+");
+                    if (mCron.Success)
+                    {
+                        int everyMin = Convert.ToInt32(mCron.Groups[1].Value);
+                        int totalCronSec = everyMin * 60 * (int)maxIter;
+                        if (totalCronSec >= 120 && totalCronSec <= 86400)
+                            schedTarget = Math.Max(schedTarget, totalCronSec);
+                    }
+                }
+
+                if (schedTarget > curTarget)
+                {
+                    state["explicitTargetSec"] = schedTarget;
+                    state["explicitTargetSource"] = "schedule";
+                }
+            }
         }
 
         private static void IngestUpdateSteps(Dictionary<string, object> state, Dictionary<string, object> toolArgs, long nowMs)
@@ -314,11 +576,11 @@ namespace AntigravityTaskEta
                 {
                     startedAt = nowMs;
                 }
-                else if ((status == "done" || status == "skipped") && startedAt > 0L && durationMs == 0L)
+                else if ((status == "done" || status == "skipped") && durationMs == 0L)
                 {
                     long sumTracked = llmMs + coreToolMs + cmdMs + pluginMs;
-                    long wallDur = ClampDuration(nowMs - startedAt);
-                    durationMs = sumTracked > 0 ? Math.Max(sumTracked, wallDur) : wallDur;
+                    long wallDur = startedAt > 0L ? ClampDuration(nowMs - startedAt) : 0L;
+                    durationMs = Math.Max(sumTracked, wallDur);
                     subPhase = "已完成";
                 }
 
@@ -342,27 +604,46 @@ namespace AntigravityTaskEta
             state["steps"] = normalized;
         }
 
+        private static void UpdateBaselineIfHigherRank(Dictionary<string, object> state, int candidateMinSec, int candidateMaxSec, int rank, string sourceLabel)
+        {
+            int curRank = (int)GetLong(state, "baselineRank", 0L);
+            if (rank > curRank || GetLong(state, "initialTotalMinSec", 0L) <= 0L)
+            {
+                state["initialTotalMinSec"] = Math.Max(5, candidateMinSec);
+                state["initialTotalMaxSec"] = Math.Max(candidateMinSec + 5, candidateMaxSec);
+                state["baselineRank"] = rank;
+                state["baselineSource"] = sourceLabel;
+            }
+        }
+
         private static void RecomputeEta(Dictionary<string, object> state, Dictionary<string, object> ewma, long nowMs)
         {
             string status = GetStr(state, "status", "running");
             long activeElapsedMs = GetLong(state, "activeElapsedMs", 0L);
             double elapsedSec = activeElapsedMs / 1000.0;
+            int elapInt = (int)Math.Round(elapsedSec);
             long consecutiveErrors = GetLong(state, "consecutiveErrors", 0L);
+            int explicitTargetSec = (int)GetLong(state, "explicitTargetSec", 0L);
 
             if (status == "completed")
             {
-                int doneElapsed = (int)Math.Round(elapsedSec);
+                int initMinDone = (int)GetLong(state, "initialTotalMinSec", elapInt);
+                int initMaxDone = (int)GetLong(state, "initialTotalMaxSec", elapInt);
                 state["eta"] = new Dictionary<string, object>
                 {
                     { "progressPercent", 100 },
-                    { "elapsedSec", doneElapsed },
+                    { "elapsedSec", elapInt },
                     { "etaMinSec", 0 },
                     { "etaMaxSec", 0 },
-                    { "totalMinSec", doneElapsed },
-                    { "totalMaxSec", doneElapsed },
+                    { "totalMinSec", elapInt },
+                    { "totalMaxSec", elapInt },
+                    { "initialTotalMinSec", initMinDone > 0 ? initMinDone : elapInt },
+                    { "initialTotalMaxSec", initMaxDone > 0 ? initMaxDone : elapInt },
+                    { "explicitTargetSec", explicitTargetSec },
                     { "confidence", "high" },
                     { "mode", "completed" },
-                    { "phaseLabel", "已完成" },
+                    { "phaseLabel", "整场任务已完成" },
+                    { "localStageSummary", "全部阶段已执行完毕" },
                     { "progressBar", RenderBar(100, 16) }
                 };
                 return;
@@ -371,12 +652,15 @@ namespace AntigravityTaskEta
             var steps = state.ContainsKey("steps") ? state["steps"] as ArrayList : null;
             if (steps != null && steps.Count > 0)
             {
-                // Tier 1: Step-weighted progressive estimation
                 double completedActualSec = 0.0;
                 double completedExpectedSec = 0.0;
                 int doneCount = 0;
                 int totalCount = steps.Count;
                 string activeStepTitle = "";
+                string activeStepCatLabel = "";
+                string activeStepSubPhase = "";
+                int activeStepLocalSec = 0;
+                int activeStepExpectedSec = 0;
 
                 foreach (object item in steps)
                 {
@@ -408,6 +692,7 @@ namespace AntigravityTaskEta
                 double remP80Sec = 0.0;
                 double weightedDone = 0.0;
                 double weightedTotal = 0.0;
+                double unscaledPriorSum = 0.0;
 
                 foreach (object item in steps)
                 {
@@ -415,9 +700,13 @@ namespace AntigravityTaskEta
                     if (s == null) continue;
                     string st = GetStr(s, "status", "pending");
                     string cat = GetStr(s, "category", "default");
-                    double priorMean = GetCategoryPriorMean(cat, ewma) * velocity;
+                    double rawPrior = GetCategoryPriorMean(cat, ewma);
+                    unscaledPriorSum += rawPrior;
+
+                    double priorMean = rawPrior * velocity;
                     double priorP80 = priorMean * 1.85;
-                    s["expectedSec"] = (int)Math.Max(5, Math.Round(priorMean));
+                    int expStepInt = (int)Math.Max(5, Math.Round(priorMean));
+                    s["expectedSec"] = expStepInt;
                     weightedTotal += priorMean;
 
                     if (st == "done" || st == "skipped")
@@ -426,17 +715,27 @@ namespace AntigravityTaskEta
                     }
                     else if (st == "in_progress")
                     {
-                        if (string.IsNullOrEmpty(activeStepTitle))
-                            activeStepTitle = GetStr(s, "title", "");
+                        long trackedStepMs = GetLong(s, "llmMs", 0L) + GetLong(s, "coreToolMs", 0L) + GetLong(s, "cmdMs", 0L) + GetLong(s, "pluginMs", 0L);
                         long stStart = GetLong(s, "startedAtMs", nowMs);
-                        double stElapsed = Math.Min(elapsedSec, Math.Max(0.0, (nowMs - stStart) / 1000.0));
+                        double wallStepSec = Math.Min(elapsedSec, Math.Max(0.0, (nowMs - stStart) / 1000.0));
+                        double stElapsed = Math.Max(trackedStepMs / 1000.0, wallStepSec);
+
+                        if (string.IsNullOrEmpty(activeStepTitle))
+                        {
+                            activeStepTitle = GetStr(s, "title", "");
+                            activeStepCatLabel = GetStr(s, "categoryLabel", TranslateCategory(cat));
+                            activeStepSubPhase = GetStr(s, "currentSubPhase", "执行中");
+                            activeStepLocalSec = (int)Math.Round(stElapsed);
+                            activeStepExpectedSec = expStepInt;
+                        }
+
                         double curRemMean = stElapsed < priorMean
                             ? (priorMean - stElapsed)
-                            : Math.Max(8.0, Math.Min(45.0, stElapsed * 0.35));
+                            : Math.Max(8.0, Math.Min(60.0, stElapsed * 0.35));
                         double curRemP80 = Math.Max(curRemMean * 1.6, priorP80 - stElapsed * 0.5);
                         remMeanSec += curRemMean;
                         remP80Sec += curRemP80;
-                        weightedDone += Math.Min(priorMean * 0.85, stElapsed);
+                        weightedDone += Math.Min(priorMean * 0.88, stElapsed);
                     }
                     else
                     {
@@ -451,54 +750,108 @@ namespace AntigravityTaskEta
                     remP80Sec += 45.0 * consecutiveErrors;
                 }
 
-                int pct = weightedTotal > 0.1
+                int stepPct = weightedTotal > 0.1
                     ? (int)Math.Round((weightedDone / weightedTotal) * 100.0)
                     : (doneCount * 100 / Math.Max(1, totalCount));
-                pct = Math.Max(5, Math.Min(95, pct));
+                stepPct = Math.Max(5, Math.Min(95, stepPct));
 
-                string confidence = (doneCount >= 2 && consecutiveErrors == 0) ? "high" : "medium";
+                // Lock initial baseline from steps (rank 2) or explicit target (rank 3)
+                if (explicitTargetSec > 0)
+                {
+                    int baseMin = (int)Math.Round(explicitTargetSec * 0.92);
+                    int baseMax = (int)Math.Round(explicitTargetSec * 1.12);
+                    UpdateBaselineIfHigherRank(state, baseMin, baseMax, 3, "explicit_target");
+
+                    double targetRemMean = elapsedSec < explicitTargetSec
+                        ? (explicitTargetSec - elapsedSec)
+                        : Math.Max(15.0, (elapsedSec - explicitTargetSec) * 0.15);
+                    if (targetRemMean > remMeanSec)
+                    {
+                        remMeanSec = targetRemMean;
+                        remP80Sec = Math.Max(remP80Sec, targetRemMean * 1.15 + consecutiveErrors * 45.0);
+                    }
+                }
+                else
+                {
+                    int baseStepMin = (int)Math.Max(10, Math.Round(unscaledPriorSum * 0.85));
+                    int baseStepMax = (int)Math.Max(20, Math.Round(unscaledPriorSum * 1.85));
+                    UpdateBaselineIfHigherRank(state, baseStepMin, baseStepMax, 2, "steps");
+                }
+
+                int etaMin = (int)Math.Max(5, Math.Round(explicitTargetSec > 0 ? remMeanSec * 0.94 : remMeanSec * 0.85));
+                int etaMax = (int)Math.Max(etaMin + 5, Math.Round(remP80Sec));
+                int totalMin = elapInt + etaMin;
+                int totalMax = elapInt + etaMax;
+
+                int finalPct = stepPct;
+                if (explicitTargetSec > 0 && totalMin > 0)
+                {
+                    int timePct = (int)Math.Round((elapsedSec / Math.Max(1.0, elapsedSec + remMeanSec)) * 100.0);
+                    finalPct = (int)Math.Round(0.68 * timePct + 0.32 * stepPct);
+                    finalPct = Math.Max(5, Math.Min(96, finalPct));
+                }
+
+                string confidence = (explicitTargetSec > 0 || (doneCount >= 2 && consecutiveErrors == 0)) ? "high" : "medium";
                 string phaseLabel = !string.IsNullOrEmpty(activeStepTitle)
                     ? string.Format("{0}/{1} · {2}", Math.Min(totalCount, doneCount + 1), totalCount, activeStepTitle)
                     : string.Format("已完成 {0}/{1} 步", doneCount, totalCount);
 
-                int etaMin = (int)Math.Max(5, Math.Round(remMeanSec * 0.85));
-                int etaMax = (int)Math.Max(10, Math.Round(remP80Sec));
-                int elapInt = (int)Math.Round(elapsedSec);
+                string localStageSummary = !string.IsNullOrEmpty(activeStepTitle)
+                    ? string.Format("{0} · {1} · 本步已用 {2} / 预计 ~{3}", activeStepCatLabel, activeStepSubPhase, FormatDuration(activeStepLocalSec), FormatDuration(activeStepExpectedSec))
+                    : string.Format("已完成 {0}/{1} 个阶段", doneCount, totalCount);
 
                 state["eta"] = new Dictionary<string, object>
                 {
-                    { "progressPercent", pct },
+                    { "progressPercent", finalPct },
+                    { "stepProgressPercent", stepPct },
                     { "elapsedSec", elapInt },
                     { "etaMinSec", etaMin },
                     { "etaMaxSec", etaMax },
-                    { "totalMinSec", elapInt + etaMin },
-                    { "totalMaxSec", elapInt + etaMax },
+                    { "totalMinSec", totalMin },
+                    { "totalMaxSec", totalMax },
+                    { "initialTotalMinSec", (int)GetLong(state, "initialTotalMinSec", totalMin) },
+                    { "initialTotalMaxSec", (int)GetLong(state, "initialTotalMaxSec", totalMax) },
+                    { "baselineSource", GetStr(state, "baselineSource", "steps") },
+                    { "explicitTargetSec", explicitTargetSec },
                     { "confidence", confidence },
                     { "velocityFactor", Math.Round(velocity, 2) },
                     { "doneSteps", doneCount },
                     { "totalSteps", totalCount },
-                    { "mode", "step_weighted" },
+                    { "mode", explicitTargetSec > 0 ? "target_anchored_steps" : "step_weighted" },
                     { "phaseLabel", phaseLabel },
-                    { "progressBar", RenderBar(pct, 16) }
+                    { "localStageSummary", localStageSummary },
+                    { "progressBar", RenderBar(finalPct, 16) }
                 };
                 return;
             }
 
-            // Tier 2: Trajectory State Machine + Survival Fallback (when update_steps is absent)
+            // Tier 2: Unstructured Trajectory Survival + Optional Explicit Target Anchor
             string modelName = GetStr(state, "modelName", "auto");
-            double expectedTurnSec = GetEwmaValue(ewma, "turn_total:" + modelName, 75.0);
+            double expectedTurnSec = explicitTargetSec > 0
+                ? (double)explicitTargetSec
+                : GetEwmaValue(ewma, "turn_total:" + modelName, 75.0);
             string inferredPhase = InferTrajectoryPhase(state);
 
-            double remSurvivalMean = elapsedSec < expectedTurnSec * 0.85
+            double remSurvivalMean = elapsedSec < expectedTurnSec * 0.88
                 ? (expectedTurnSec - elapsedSec)
-                : Math.Max(12.0, elapsedSec * 0.40);
-            double remSurvivalP80 = remSurvivalMean * 1.9 + (consecutiveErrors * 35.0);
+                : Math.Max(12.0, elapsedSec * (explicitTargetSec > 0 ? 0.15 : 0.40));
+            double remSurvivalP80 = explicitTargetSec > 0
+                ? (remSurvivalMean * 1.15 + consecutiveErrors * 35.0)
+                : (remSurvivalMean * 1.9 + consecutiveErrors * 35.0);
 
-            int fallbackPct = (int)Math.Round((elapsedSec / (elapsedSec + remSurvivalMean)) * 100.0);
-            fallbackPct = Math.Max(8, Math.Min(90, fallbackPct));
-            string fallbackConf = "low";
+            if (explicitTargetSec > 0)
+            {
+                UpdateBaselineIfHigherRank(state, (int)Math.Round(explicitTargetSec * 0.92), (int)Math.Round(explicitTargetSec * 1.12), 3, "explicit_target");
+            }
+            else
+            {
+                UpdateBaselineIfHigherRank(state, (int)Math.Max(15, Math.Round(expectedTurnSec * 0.8)), (int)Math.Max(30, Math.Round(expectedTurnSec * 1.85)), 1, "unstructured");
+            }
 
-            // Override percent if external sub-step progress was reported
+            int fallbackPct = (int)Math.Round((elapsedSec / Math.Max(1.0, elapsedSec + remSurvivalMean)) * 100.0);
+            fallbackPct = Math.Max(6, Math.Min(92, fallbackPct));
+            string fallbackConf = explicitTargetSec > 0 ? "medium" : "low";
+
             var ext = GetDict(state, "externalProgress");
             if (ext != null && ext.ContainsKey("percent"))
             {
@@ -508,21 +861,27 @@ namespace AntigravityTaskEta
                 fallbackConf = "medium";
             }
 
-            int fbMin = (int)Math.Max(5, Math.Round(remSurvivalMean * 0.8));
-            int fbMax = (int)Math.Max(15, Math.Round(remSurvivalP80));
-            int fbElapsed = (int)Math.Round(elapsedSec);
+            int fbMin = (int)Math.Max(5, Math.Round(explicitTargetSec > 0 ? remSurvivalMean * 0.94 : remSurvivalMean * 0.8));
+            int fbMax = (int)Math.Max(fbMin + 5, Math.Round(remSurvivalP80));
+            int fbTotalMin = elapInt + fbMin;
+            int fbTotalMax = elapInt + fbMax;
 
             state["eta"] = new Dictionary<string, object>
             {
                 { "progressPercent", fallbackPct },
-                { "elapsedSec", fbElapsed },
+                { "elapsedSec", elapInt },
                 { "etaMinSec", fbMin },
                 { "etaMaxSec", fbMax },
-                { "totalMinSec", fbElapsed + fbMin },
-                { "totalMaxSec", fbElapsed + fbMax },
+                { "totalMinSec", fbTotalMin },
+                { "totalMaxSec", fbTotalMax },
+                { "initialTotalMinSec", (int)GetLong(state, "initialTotalMinSec", fbTotalMin) },
+                { "initialTotalMaxSec", (int)GetLong(state, "initialTotalMaxSec", fbTotalMax) },
+                { "baselineSource", GetStr(state, "baselineSource", "unstructured") },
+                { "explicitTargetSec", explicitTargetSec },
                 { "confidence", fallbackConf },
-                { "mode", "trajectory_survival" },
+                { "mode", explicitTargetSec > 0 ? "target_anchored_survival" : "trajectory_survival" },
                 { "phaseLabel", inferredPhase },
+                { "localStageSummary", "当前动作: " + GetStr(state, "currentActivity", inferredPhase) },
                 { "progressBar", RenderBar(fallbackPct, 16) }
             };
         }
@@ -532,22 +891,17 @@ namespace AntigravityTaskEta
             var eta = GetDict(state, "eta");
             if (eta == null || eta.Count == 0) return "{}";
 
-            string mode = GetStr(eta, "mode", "");
+            int totalSteps = (int)GetLong(eta, "totalSteps", 0L);
+            int doneSteps = (int)GetLong(eta, "doneSteps", 0L);
             long elapsedSec = GetLong(state, "activeElapsedMs", 0L) / 1000L;
 
             string milestoneKey = "";
-            if (mode == "step_weighted")
+            if (totalSteps > 0 && invNum > 0)
             {
-                int doneSteps = (int)GetLong(eta, "doneSteps", 0L);
-                int totalSteps = (int)GetLong(eta, "totalSteps", 0L);
-                if (totalSteps > 0 && invNum > 0)
-                {
-                    milestoneKey = string.Format("step:{0}/{1}", doneSteps, totalSteps);
-                }
+                milestoneKey = string.Format("step:{0}/{1}", doneSteps, totalSteps);
             }
             else if (elapsedSec >= 45)
             {
-                // For long unstructured tasks, emit at 45s bucket intervals
                 milestoneKey = string.Format("time:{0}", elapsedSec / 45);
             }
 
@@ -560,28 +914,33 @@ namespace AntigravityTaskEta
             int pct = (int)GetLong(eta, "progressPercent", 10L);
             string bar = GetStr(eta, "progressBar", RenderBar(pct, 16));
             string phase = GetStr(eta, "phaseLabel", "执行中");
+            string localSummary = GetStr(eta, "localStageSummary", "");
             int minSec = (int)GetLong(eta, "etaMinSec", 15L);
             int maxSec = (int)GetLong(eta, "etaMaxSec", 45L);
-            int totMinSec = (int)GetLong(eta, "totalMinSec", elapsedSec + minSec);
-            int totMaxSec = (int)GetLong(eta, "totalMaxSec", elapsedSec + maxSec);
+            int totMinSec = (int)GetLong(eta, "totalMinSec", (int)elapsedSec + minSec);
+            int totMaxSec = (int)GetLong(eta, "totalMaxSec", (int)elapsedSec + maxSec);
+            int initMinSec = (int)GetLong(eta, "initialTotalMinSec", totMinSec);
+            int initMaxSec = (int)GetLong(eta, "initialTotalMaxSec", totMaxSec);
             string conf = TranslateConfidence(GetStr(eta, "confidence", "medium"));
             string statusIcon = GetStr(state, "status", "running") == "retrying" ? "⚠️" : "⏳";
 
             string markdown = string.Format(
-                "{0} **任务进度** `{1}` **{2}%** ({3}) · 已耗时 **{4}** / 预计总耗时 **~{5}–{6}** · 剩余 **~{7}–{8}** *(置信度: {9})*",
+                "{0} **整场任务总进度** `{1}` **{2}%** ｜ **预计总耗时** **~{3}–{4}** *(初始基线 ~{5}–{6})* · **已耗时** **{7}** · **总剩余** **~{8}–{9}**\n↳ **当前阶段** ({10}) · {11} · 置信度: **{12}**",
                 statusIcon,
                 bar,
                 pct,
-                phase,
-                FormatDuration((int)elapsedSec),
                 FormatDuration(totMinSec),
                 FormatDuration(totMaxSec),
+                FormatDuration(initMinSec),
+                FormatDuration(initMaxSec),
+                FormatDuration((int)elapsedSec),
                 FormatDuration(minSec),
                 FormatDuration(maxSec),
+                phase,
+                localSummary,
                 conf
             );
 
-            // Inject zero-token user_markdown: model receives empty systemMessage ("")
             var result = new Dictionary<string, object>
             {
                 {
@@ -611,13 +970,13 @@ namespace AntigravityTaskEta
         private static string ClassifyStepCategory(string title)
         {
             string lower = (title ?? "").ToLowerInvariant();
-            string[] verifyKw = { "测试", "构建", "编译", "验证", "仿真", "求解", "检查", "test", "build", "compile", "verify", "lint", "fea", "sim" };
+            string[] verifyKw = { "测试", "压测", "构建", "编译", "验证", "仿真", "求解", "检查", "巡检", "test", "stress", "build", "compile", "verify", "lint", "fea", "sim" };
             foreach (string k in verifyKw) if (lower.Contains(k)) return "verification";
 
-            string[] deployKw = { "部署", "推送", "发布", "打包", "deploy", "push", "publish", "release" };
+            string[] deployKw = { "部署", "推送", "发布", "打包", "热更新", "deploy", "push", "publish", "release" };
             foreach (string k in deployKw) if (lower.Contains(k)) return "deployment";
 
-            string[] codeKw = { "编写", "实现", "修改", "重构", "创建", "设计", "开发", "初始化", "implement", "write", "edit", "refactor", "create", "author", "scaffold" };
+            string[] codeKw = { "编写", "实现", "修改", "重构", "升级", "创建", "设计", "开发", "初始化", "implement", "write", "edit", "refactor", "upgrade", "create", "author", "scaffold" };
             foreach (string k in codeKw) if (lower.Contains(k)) return "coding";
 
             string[] resKw = { "调研", "探索", "分析", "读取", "检索", "research", "inspect", "explore", "analyze", "search", "read" };
@@ -640,7 +999,7 @@ namespace AntigravityTaskEta
         {
             if (string.IsNullOrEmpty(toolName)) return "Core Tools";
             if (toolName == "run_command") return "Shell & Commands";
-            if (toolName == "invoke_subagent" || toolName == "run_workflow") return "Subagents & Workflows";
+            if (toolName == "invoke_subagent" || toolName == "run_workflow" || toolName == "schedule") return "Subagents & Schedules";
             if (toolName.StartsWith("mcp_"))
             {
                 string rest = toolName.Substring(4);
@@ -698,9 +1057,15 @@ namespace AntigravityTaskEta
         private static string FormatDuration(int totalSec)
         {
             if (totalSec < 60) return totalSec + "s";
-            int m = totalSec / 60;
-            int s = totalSec % 60;
-            return s > 0 ? string.Format("{0}m {1}s", m, s) : string.Format("{0}m", m);
+            if (totalSec < 3600)
+            {
+                int m = totalSec / 60;
+                int s = totalSec % 60;
+                return s > 0 ? string.Format("{0}m {1}s", m, s) : string.Format("{0}m", m);
+            }
+            int h = totalSec / 3600;
+            int remM = (totalSec % 3600) / 60;
+            return remM > 0 ? string.Format("{0}h {1}m", h, remM) : string.Format("{0}h", h);
         }
 
         private static string TranslateConfidence(string c)
@@ -737,24 +1102,36 @@ namespace AntigravityTaskEta
             }
         }
 
-        private static Dictionary<string, object> CreateInitialState(string convId, string modelName, long nowMs)
+        private static Dictionary<string, object> CreateInitialState(string convId, string modelName, long nowMs, string lastUserInput)
         {
+            int targetSec = ParseExplicitTargetSeconds(lastUserInput);
             return new Dictionary<string, object>
             {
                 { "conversationId", convId },
                 { "modelName", modelName },
                 { "startedAtMs", nowMs },
+                { "missionStartedAtMs", nowMs },
                 { "turnStartedAtMs", nowMs },
                 { "updatedAtMs", nowMs },
                 { "activeElapsedMs", 0L },
+                { "agentActiveMs", 0L },
+                { "backgroundElapsedMs", 0L },
+                { "backgroundActive", false },
                 { "status", "running" },
-                { "currentActivity", "初始化会话" },
+                { "currentActivity", "初始化任务" },
                 { "invocationCount", 0L },
                 { "toolCallCount", 0L },
                 { "llmTotalMs", 0L },
                 { "toolTotalMs", 0L },
                 { "errorCount", 0L },
                 { "consecutiveErrors", 0L },
+                { "explicitTargetSec", (long)targetSec },
+                { "explicitTargetSource", targetSec > 0 ? "user_prompt" : "" },
+                { "initialTotalMinSec", 0L },
+                { "initialTotalMaxSec", 0L },
+                { "baselineRank", 0L },
+                { "baselineSource", "" },
+                { "lastUserInput", lastUserInput ?? "" },
                 { "pluginBreakdownMs", new Dictionary<string, object>() },
                 { "steps", new ArrayList() },
                 { "recentTools", new ArrayList() },
@@ -810,6 +1187,9 @@ namespace AntigravityTaskEta
         {
             string pluginData = Environment.GetEnvironmentVariable("PLUGIN_DATA");
             if (!string.IsNullOrWhiteSpace(pluginData)) return pluginData;
+            string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            string agyPluginData = Path.Combine(userProfile, ".gemini", "antigravity", "plugin_data", "task-eta");
+            if (Directory.Exists(agyPluginData)) return agyPluginData;
             string localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             if (!string.IsNullOrWhiteSpace(localApp)) return Path.Combine(localApp, "antigravity-task-eta");
             if (!string.IsNullOrWhiteSpace(artifactDir)) return Path.Combine(artifactDir, "scratch", "task-eta");
@@ -873,6 +1253,15 @@ namespace AntigravityTaskEta
             if (d != null && d.ContainsKey(key) && d[key] != null)
             {
                 try { return Convert.ToInt64(d[key]); } catch { }
+            }
+            return def;
+        }
+
+        private static bool GetBool(Dictionary<string, object> d, string key, bool def)
+        {
+            if (d != null && d.ContainsKey(key) && d[key] != null)
+            {
+                try { return Convert.ToBoolean(d[key]); } catch { }
             }
             return def;
         }

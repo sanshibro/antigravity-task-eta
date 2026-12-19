@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Antigravity Task ETA & Progress Bar</title>
+  <title>Antigravity Task ETA &amp; Progress Bar</title>
   <style>
     :root {
       --bg-primary: var(--color-background-primary, #0f172a);
@@ -24,67 +24,94 @@
       background: var(--bg-primary);
       color: var(--text-primary);
       font-family: var(--font);
-      padding: 16px;
-      line-height: 1.5;
+      padding: 14px;
+      line-height: 1.45;
     }
 
     .card {
       background: var(--bg-secondary);
       border: 1px solid var(--border-primary);
       border-radius: 14px;
-      padding: 16px;
+      padding: 15px;
       margin-bottom: 12px;
     }
 
-    .header-row {
+    .card-mission {
+      border-color: rgba(56, 189, 248, 0.42);
+      box-shadow: 0 4px 18px rgba(15, 23, 42, 0.18);
+    }
+
+    .mission-header {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      margin-bottom: 10px;
       gap: 8px;
+      margin-bottom: 8px;
     }
 
-    .title-wrap {
+    .mission-title-wrap {
       display: flex;
       align-items: center;
       gap: 8px;
-      font-weight: 600;
-      font-size: 15px;
+      min-width: 0;
     }
 
-    .status-dot {
-      width: 9px;
-      height: 9px;
-      border-radius: 50%;
-      background: var(--accent-blue);
-      box-shadow: 0 0 8px var(--accent-blue);
-      animation: pulse 1.8s infinite ease-in-out;
-    }
-    .status-dot.retrying { background: var(--accent-amber); box-shadow: 0 0 8px var(--accent-amber); }
-    .status-dot.completed { background: var(--accent-emerald); box-shadow: none; animation: none; }
-
-    @keyframes pulse {
-      0%, 100% { opacity: 1; transform: scale(1); }
-      50% { opacity: 0.45; transform: scale(0.88); }
-    }
-
-    .eta-pill {
-      font-size: 12.5px;
-      font-weight: 600;
-      padding: 4px 10px;
-      border-radius: 999px;
-      background: rgba(56, 189, 248, 0.14);
+    .tier-tag {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      padding: 2px 7px;
+      border-radius: 5px;
+      background: rgba(56, 189, 248, 0.16);
       color: var(--accent-blue);
-      border: 1px solid rgba(56, 189, 248, 0.3);
-      white-space: nowrap;
+      flex-shrink: 0;
     }
-    .eta-pill.completed {
-      background: rgba(52, 211, 153, 0.15);
+
+    .status-badge {
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 2px 9px;
+      border-radius: 999px;
+      background: rgba(56, 189, 248, 0.12);
+      color: var(--accent-blue);
+      border: 1px solid rgba(56, 189, 248, 0.28);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .status-badge.retrying {
+      background: rgba(251, 191, 36, 0.14);
+      color: var(--accent-amber);
+      border-color: rgba(251, 191, 36, 0.35);
+    }
+    .status-badge.completed {
+      background: rgba(52, 211, 153, 0.14);
       color: var(--accent-emerald);
       border-color: rgba(52, 211, 153, 0.35);
     }
 
-    /* Main Progress Bar */
+    .status-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: currentColor;
+      animation: pulse 1.8s infinite ease-in-out;
+    }
+    .status-badge.completed .status-dot { animation: none; }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.4; transform: scale(0.85); }
+    }
+
+    .big-pct {
+      font-size: 20px;
+      font-weight: 800;
+      font-variant-numeric: tabular-nums;
+      color: var(--text-primary);
+    }
+
+    /* Main Total Progress Bar */
     .progress-track {
       width: 100%;
       height: 16px;
@@ -92,7 +119,7 @@
       border-radius: 999px;
       overflow: hidden;
       position: relative;
-      margin: 10px 0;
+      margin: 8px 0 12px 0;
     }
 
     .progress-fill {
@@ -109,12 +136,7 @@
       content: "";
       position: absolute;
       inset: 0;
-      background: linear-gradient(
-        90deg,
-        transparent 0%,
-        rgba(255, 255, 255, 0.25) 50%,
-        transparent 100%
-      );
+      background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.26) 50%, transparent 100%);
       animation: shimmer 2s infinite;
     }
     .progress-fill.completed::after { display: none; }
@@ -124,38 +146,94 @@
       100% { transform: translateX(100%); }
     }
 
-    .meta-row {
+    /* 3-Column Mission Summary KPI Grid */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px;
+    }
+    @media (max-width: 430px) {
+      .kpi-grid { grid-template-columns: 1fr; }
+    }
+
+    .kpi-box {
+      background: rgba(148, 163, 184, 0.07);
+      border: 1px solid rgba(148, 163, 184, 0.16);
+      border-radius: 10px;
+      padding: 9px 10px;
+      min-width: 0;
+    }
+    .kpi-label {
+      font-size: 11px;
+      color: var(--text-secondary);
+      margin-bottom: 2px;
+    }
+    .kpi-value {
+      font-size: 14.5px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .kpi-value.accent-total { color: var(--accent-blue); }
+    .kpi-value.accent-rem { color: var(--accent-emerald); }
+    .kpi-sub {
+      font-size: 10.5px;
+      color: var(--text-secondary);
+      margin-top: 2px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .section-header {
       display: flex;
       justify-content: space-between;
-      font-size: 12px;
-      color: var(--text-secondary);
-      flex-wrap: wrap;
-      gap: 6px;
+      align-items: center;
+      margin-bottom: 10px;
+      gap: 8px;
     }
-
     .section-title {
       font-size: 12px;
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
+      letter-spacing: 0.04em;
       color: var(--text-secondary);
-      margin-bottom: 10px;
-      font-weight: 600;
+      font-weight: 700;
+    }
+    .section-sub {
+      font-size: 11px;
+      color: var(--text-secondary);
+      font-variant-numeric: tabular-nums;
     }
 
-    /* Step Waterfall List */
+    /* Per-Stage Local Breakdown */
+    .active-stage-banner {
+      padding: 7px 10px;
+      border-radius: 8px;
+      background: rgba(56, 189, 248, 0.09);
+      border: 1px solid rgba(56, 189, 248, 0.22);
+      font-size: 12px;
+      margin-bottom: 8px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
     .step-item {
       padding: 9px 0;
       border-bottom: 1px solid rgba(148, 163, 184, 0.12);
-      font-size: 13px;
+      font-size: 12.5px;
     }
     .step-item:last-child { border-bottom: none; }
     .step-top {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 10px;
+      gap: 8px;
     }
-    .step-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .step-left { display: flex; align-items: center; gap: 7px; min-width: 0; }
     .step-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
     .badge-cat {
       font-size: 10.5px;
@@ -164,10 +242,11 @@
       background: rgba(148, 163, 184, 0.16);
       color: var(--text-secondary);
       flex-shrink: 0;
+      font-variant-numeric: tabular-nums;
     }
     .step-sub {
       margin-top: 5px;
-      padding-left: 24px;
+      padding-left: 22px;
       display: flex;
       flex-direction: column;
       gap: 4px;
@@ -179,6 +258,7 @@
       color: var(--text-secondary);
       flex-wrap: wrap;
       gap: 6px;
+      font-variant-numeric: tabular-nums;
     }
     .mini-bar {
       display: flex;
@@ -191,17 +271,17 @@
     /* Stacked Plugin Telemetry Bar */
     .stacked-bar {
       display: flex;
-      height: 10px;
+      height: 9px;
       border-radius: 999px;
       overflow: hidden;
       background: var(--bg-tertiary);
-      margin-bottom: 10px;
+      margin-bottom: 9px;
     }
     .legend-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
-      gap: 6px;
-      font-size: 11.5px;
+      grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+      gap: 5px;
+      font-size: 11px;
       color: var(--text-secondary);
     }
     .legend-item { display: flex; align-items: center; gap: 6px; }
@@ -209,40 +289,69 @@
   </style>
 </head>
 <body>
-  <div class="card">
-    <div class="header-row">
-      <div class="title-wrap">
-        <span id="statusDot" class="status-dot"></span>
-        <span id="phaseTitle">等待任务进度数据…</span>
+  <!-- TOP TIER: Whole-Mission Total Overview -->
+  <div class="card card-mission">
+    <div class="mission-header">
+      <div class="mission-title-wrap">
+        <span class="tier-tag">全局总览</span>
+        <span id="statusBadge" class="status-badge">
+          <span class="status-dot"></span>
+          <span id="statusLabel">整场任务运行中</span>
+        </span>
       </div>
-      <span id="etaPill" class="eta-pill">计算中…</span>
+      <span id="pctBig" class="big-pct">0%</span>
     </div>
 
     <div class="progress-track">
-      <div id="progressFill" class="progress-fill" style="width: 12%"></div>
+      <div id="progressFill" class="progress-fill" style="width: 8%"></div>
     </div>
 
-    <div class="meta-row">
-      <span>完成度: <strong id="pctText">12%</strong> · 已耗时: <strong id="elapsedText">0s</strong> · 预计总耗时: <strong id="totalEstText">计算中</strong></span>
-      <span>置信度: <strong id="confText">中</strong> · 模型: <strong id="modelText">auto</strong></span>
+    <div class="kpi-grid">
+      <div class="kpi-box">
+        <div class="kpi-label">整场预计总耗时</div>
+        <div id="totalEstVal" class="kpi-value accent-total">计算中…</div>
+        <div id="baselineSub" class="kpi-sub">初始基线: 待锁定</div>
+      </div>
+      <div class="kpi-box">
+        <div class="kpi-label">整场累计已耗时</div>
+        <div id="elapsedVal" class="kpi-value">0s</div>
+        <div id="elapsedSub" class="kpi-sub">前台 0s · 后台 0s</div>
+      </div>
+      <div class="kpi-box">
+        <div class="kpi-label">整场预计总剩余</div>
+        <div id="remVal" class="kpi-value accent-rem">计算中…</div>
+        <div id="confSub" class="kpi-sub">置信度: 中 · 模型: auto</div>
+      </div>
     </div>
   </div>
 
-  <div class="card" id="stepsCard">
-    <div class="section-title">任务步骤进度 (Step Breakdown)</div>
-    <div id="stepsList">
-      <div class="step-item"><span style="color:var(--text-secondary)">当前任务暂未声明步骤清单，已启用轨迹生存分析估算</span></div>
-    </div>
-  </div>
-
+  <!-- BOTTOM TIER 1: Per-Stage Local Timing & Sub-Phase Breakdown -->
   <div class="card">
-    <div class="section-title">跨插件与工具耗时分布 (Plugin &amp; Tool Telemetry)</div>
+    <div class="section-header">
+      <span class="section-title">各阶段局部耗时与子阶段拆解 (Stage Breakdown)</span>
+      <span id="stepCountSub" class="section-sub">步骤进度 0/0</span>
+    </div>
+
+    <div id="activeStageBanner" class="active-stage-banner">
+      <span id="currentStageName">当前焦点: 等待任务阶段数据…</span>
+      <span id="currentStageDetail" style="color:var(--text-secondary)">—</span>
+    </div>
+
+    <div id="stepsList">
+      <div class="step-item"><span style="color:var(--text-secondary)">当前任务暂未声明步骤清单，已启用全局轨迹生存分析估算</span></div>
+    </div>
+  </div>
+
+  <!-- BOTTOM TIER 2: Cross-Plugin & Tool Telemetry -->
+  <div class="card">
+    <div class="section-header">
+      <span class="section-title">跨插件与工具累计耗时分布 (Plugin &amp; Tool Telemetry)</span>
+    </div>
     <div id="stackedBar" class="stacked-bar"></div>
     <div id="legendGrid" class="legend-grid"></div>
   </div>
 
   <script>
-    // Minimal SEP-1865 MCP Apps JSON-RPC postMessage client (zero external CDN fetches)
     let rpcId = 1;
     const pending = new Map();
 
@@ -267,8 +376,12 @@
     function formatSec(s) {
       s = Math.max(0, Math.round(Number(s) || 0));
       if (s < 60) return s + "s";
-      const m = Math.floor(s / 60), rem = s % 60;
-      return rem > 0 ? (m + "m " + rem + "s") : (m + "m");
+      if (s < 3600) {
+        const m = Math.floor(s / 60), rem = s % 60;
+        return rem > 0 ? (m + "m " + rem + "s") : (m + "m");
+      }
+      const h = Math.floor(s / 3600), remM = Math.floor((s % 3600) / 60);
+      return remM > 0 ? (h + "h " + remM + "m") : (h + "h");
     }
 
     const PALETTE = ["#38bdf8", "#34d399", "#a78bfa", "#fbbf24", "#f472b6", "#fb923c"];
@@ -279,36 +392,69 @@
       const status = data.status || "running";
       const pct = Math.max(0, Math.min(100, Number(eta.progressPercent || 0)));
       const elapsedSec = Math.round(Number(data.activeElapsedMs || 0) / 1000);
+      const agentSec = Math.round(Number(data.agentActiveMs || data.activeElapsedMs || 0) / 1000);
+      const bgSec = Math.round(Number(data.backgroundElapsedMs || 0) / 1000);
 
-      const dot = document.getElementById("statusDot");
+      const badge = document.getElementById("statusBadge");
+      const statusLabel = document.getElementById("statusLabel");
       const fill = document.getElementById("progressFill");
-      const pill = document.getElementById("etaPill");
-      dot.className = "status-dot " + (status === "completed" ? "completed" : status === "retrying" ? "retrying" : "");
-      fill.className = "progress-fill " + (status === "completed" ? "completed" : status === "retrying" ? "retrying" : "");
-      fill.style.width = pct + "%";
 
-      document.getElementById("phaseTitle").textContent = eta.phaseLabel || data.currentActivity || "执行中";
-      document.getElementById("pctText").textContent = pct + "%";
-      document.getElementById("elapsedText").textContent = formatSec(elapsedSec);
-      const totMin = Number(eta.totalMinSec != null ? eta.totalMinSec : (elapsedSec + Number(eta.etaMinSec || 0)));
-      const totMax = Number(eta.totalMaxSec != null ? eta.totalMaxSec : (elapsedSec + Number(eta.etaMaxSec || 0)));
-      document.getElementById("totalEstText").textContent = status === "completed"
+      const visualClass = status === "completed" ? "completed" : (status === "retrying" ? "retrying" : "");
+      badge.className = "status-badge " + visualClass;
+      fill.className = "progress-fill " + visualClass;
+      fill.style.width = pct + "%";
+      document.getElementById("pctBig").textContent = pct + "%";
+
+      const statusTextMap = {
+        running: "整场任务执行中",
+        background_running: "后台长任务 / 巡检运行中",
+        paused_unfinished: "阶段暂停 (待继续)",
+        retrying: "错误修复重试修正中",
+        completed: "整场任务已完成"
+      };
+      statusLabel.textContent = statusTextMap[status] || "执行中";
+
+      const remMin = Number(eta.etaMinSec || 0);
+      const remMax = Number(eta.etaMaxSec || 0);
+      const totMin = Number(eta.totalMinSec != null ? eta.totalMinSec : (elapsedSec + remMin));
+      const totMax = Number(eta.totalMaxSec != null ? eta.totalMaxSec : (elapsedSec + remMax));
+      const initMin = Number(eta.initialTotalMinSec || totMin);
+      const initMax = Number(eta.initialTotalMaxSec || totMax);
+      const expTarget = Number(eta.explicitTargetSec || data.explicitTargetSec || 0);
+
+      document.getElementById("totalEstVal").textContent = status === "completed"
         ? formatSec(elapsedSec)
-        : ("~" + formatSec(totMin) + "–" + formatSec(totMax));
-      document.getElementById("modelText").textContent = data.modelName || "auto";
+        : ("~" + formatSec(totMin) + " – " + formatSec(totMax));
+      document.getElementById("baselineSub").textContent = expTarget > 0
+        ? ("目标锚定 " + formatSec(expTarget) + " · 基线 ~" + formatSec(initMin) + "–" + formatSec(initMax))
+        : ("初始基线: ~" + formatSec(initMin) + " – " + formatSec(initMax));
+
+      document.getElementById("elapsedVal").textContent = formatSec(elapsedSec);
+      document.getElementById("elapsedSub").textContent = bgSec > 0
+        ? ("前台 " + formatSec(agentSec) + " · 后台 " + formatSec(bgSec))
+        : ("累计活跃执行 · 工具 " + Number(data.toolCallCount || 0) + " 次");
+
+      document.getElementById("remVal").textContent = status === "completed"
+        ? "0s (已收尾)"
+        : ("~" + formatSec(remMin) + " – " + formatSec(remMax));
 
       const confMap = { high: "高", medium: "中", low: "低" };
-      document.getElementById("confText").textContent = confMap[eta.confidence] || "中";
+      const vel = eta.velocityFactor ? (" · v=" + eta.velocityFactor + "x") : "";
+      document.getElementById("confSub").textContent =
+        "置信度: " + (confMap[eta.confidence] || "中") + vel + " · " + (data.modelName || "auto");
 
-      if (status === "completed") {
-        pill.className = "eta-pill completed";
-        pill.textContent = "已完成 · 总耗时 " + formatSec(elapsedSec);
-      } else {
-        pill.className = "eta-pill";
-        pill.textContent = "预计剩余 ~" + formatSec(eta.etaMinSec || 10) + " – " + formatSec(eta.etaMaxSec || 30);
-      }
+      // Local stage banner & step waterfall
+      document.getElementById("currentStageName").textContent =
+        "当前阶段: " + (eta.phaseLabel || data.currentActivity || "执行中");
+      document.getElementById("currentStageDetail").textContent =
+        eta.localStageSummary || data.currentActivity || "";
 
       const steps = Array.isArray(data.steps) ? data.steps : [];
+      const doneSteps = Number(eta.doneSteps != null ? eta.doneSteps : steps.filter(s => s.status === "done").length);
+      document.getElementById("stepCountSub").textContent = steps.length > 0
+        ? ("步骤完成 " + doneSteps + "/" + steps.length + (eta.stepProgressPercent ? (" (" + eta.stepProgressPercent + "%)") : ""))
+        : "无固定步骤清单";
+
       const stepsList = document.getElementById("stepsList");
       if (steps.length > 0) {
         stepsList.innerHTML = steps.map((s) => {
@@ -318,7 +464,12 @@
           const cmdS = Math.round(Number(s.cmdMs || 0) / 1000);
           const plgS = Math.round(Number(s.pluginMs || 0) / 1000);
           const trackedTotal = Number(s.llmMs || 0) + Number(s.coreToolMs || 0) + Number(s.cmdMs || 0) + Number(s.pluginMs || 0);
-          const dur = s.durationMs > 0 ? formatSec(s.durationMs / 1000) : (s.status === "in_progress" ? ("已用 " + formatSec(trackedTotal / 1000)) : ("预计 ~" + formatSec(s.expectedSec || 25)));
+          const expS = Number(s.expectedSec || 25);
+          const dur = s.status === "done"
+            ? ("实测 " + formatSec(Math.max(Number(s.durationMs || 0), trackedTotal) / 1000))
+            : (s.status === "in_progress"
+              ? ("本步已用 " + formatSec(trackedTotal / 1000) + " / 预计 ~" + formatSec(expS))
+              : ("预计 ~" + formatSec(expS)));
           const catText = s.categoryLabel || s.category || "步骤";
           const subPhase = s.currentSubPhase || (s.status === "done" ? "已完成" : "待执行");
           const errBadge = Number(s.errorCount || 0) > 0 ? (" · ⚠ 重试 " + s.errorCount + "次") : "";
@@ -341,8 +492,8 @@
             </div>
             <div class="step-sub">
               <div class="step-sub-meta">
-                <span>阶段: ${escapeHtml(subPhase)}${errBadge}</span>
-                <span>LLM ${llmS}s · 文件 ${coreS}s · 命令 ${cmdS}s · 插件 ${plgS}s</span>
+                <span>子阶段: ${escapeHtml(subPhase)}${errBadge}</span>
+                <span>LLM ${formatSec(llmS)} · 文件 ${formatSec(coreS)} · 命令 ${formatSec(cmdS)} · 插件 ${formatSec(plgS)}</span>
               </div>
               ${barHtml}
             </div>
@@ -403,7 +554,7 @@
       try {
         const initRes = await sendRpc("ui/initialize", {
           protocolVersion: "2025-03-26",
-          appInfo: { name: "Antigravity Task ETA", version: "0.1.0" },
+          appInfo: { name: "Antigravity Task ETA", version: "0.2.0" },
           appCapabilities: {}
         });
         applyHostStyles(initRes && initRes.hostContext);

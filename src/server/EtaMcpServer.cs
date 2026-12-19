@@ -288,11 +288,17 @@ namespace AntigravityTaskEta
                     var eta = state.ContainsKey("eta") ? state["eta"] as Dictionary<string, object> : null;
                     int pct = eta != null && eta.ContainsKey("progressPercent") ? Convert.ToInt32(eta["progressPercent"]) : 0;
                     string bar = eta != null && eta.ContainsKey("progressBar") ? Convert.ToString(eta["progressBar"]) : "░░░░░░░░░░░░░░░░";
+                    int elapSec = eta != null && eta.ContainsKey("elapsedSec") ? Convert.ToInt32(eta["elapsedSec"]) : 0;
                     int minSec = eta != null && eta.ContainsKey("etaMinSec") ? Convert.ToInt32(eta["etaMinSec"]) : 0;
                     int maxSec = eta != null && eta.ContainsKey("etaMaxSec") ? Convert.ToInt32(eta["etaMaxSec"]) : 0;
-                    int totMinSec = eta != null && eta.ContainsKey("totalMinSec") ? Convert.ToInt32(eta["totalMinSec"]) : minSec;
-                    int totMaxSec = eta != null && eta.ContainsKey("totalMaxSec") ? Convert.ToInt32(eta["totalMaxSec"]) : maxSec;
-                    string summary = string.Format("Progress: [{0}] {1}% | Total Est: ~{2}s - {3}s | Remaining: ~{4}s - {5}s", bar, pct, totMinSec, totMaxSec, minSec, maxSec);
+                    int totMinSec = eta != null && eta.ContainsKey("totalMinSec") ? Convert.ToInt32(eta["totalMinSec"]) : (elapSec + minSec);
+                    int totMaxSec = eta != null && eta.ContainsKey("totalMaxSec") ? Convert.ToInt32(eta["totalMaxSec"]) : (elapSec + maxSec);
+                    int initMinSec = eta != null && eta.ContainsKey("initialTotalMinSec") ? Convert.ToInt32(eta["initialTotalMinSec"]) : totMinSec;
+                    int initMaxSec = eta != null && eta.ContainsKey("initialTotalMaxSec") ? Convert.ToInt32(eta["initialTotalMaxSec"]) : totMaxSec;
+                    string summary = string.Format(
+                        "Mission Progress: [{0}] {1}% | Total Est: ~{2}s-{3}s (Baseline: ~{4}s-{5}s) | Elapsed: {6}s | Remaining: ~{7}s-{8}s",
+                        bar, pct, totMinSec, totMaxSec, initMinSec, initMaxSec, elapSec, minSec, maxSec
+                    );
 
                     return new Dictionary<string, object>
                     {
