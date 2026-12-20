@@ -287,6 +287,10 @@ namespace AntigravityTaskEta
                 var toolArgs = GetDict(toolCall, "args");
 
                 state["toolCallCount"] = GetLong(state, "toolCallCount", 0L) + 1L;
+                if (!IsZeroCostMetaTool(toolName))
+                {
+                    state["workToolCount"] = GetLong(state, "workToolCount", 0L) + 1L;
+                }
                 state["currentToolName"] = toolName;
                 state["currentToolStartMs"] = nowMs;
 
@@ -298,6 +302,19 @@ namespace AntigravityTaskEta
                 state["currentActivity"] = DescribeToolActivity(toolName, toolArgs);
 
                 InspectToolForExplicitTarget(state, toolName, toolArgs, nowMs);
+
+                if (toolName == "update_focus" && toolArgs != null)
+                {
+                    string focusStr = GetStr(toolArgs, "focus", "").Trim();
+                    if (!string.IsNullOrEmpty(focusStr))
+                    {
+                        state["focusTitle"] = focusStr;
+                        if (string.IsNullOrEmpty(GetStr(state, "lastUserInput", "")))
+                        {
+                            state["lastUserInput"] = focusStr;
+                        }
+                    }
+                }
 
                 if (toolName == "update_steps")
                 {
@@ -374,6 +391,19 @@ namespace AntigravityTaskEta
                 {
                     state["consecutiveErrors"] = 0L;
                     state["status"] = "running";
+                }
+
+                if (toolName == "update_focus" && toolArgs != null)
+                {
+                    string focusStr = GetStr(toolArgs, "focus", "").Trim();
+                    if (!string.IsNullOrEmpty(focusStr))
+                    {
+                        state["focusTitle"] = focusStr;
+                        if (string.IsNullOrEmpty(GetStr(state, "lastUserInput", "")))
+                        {
+                            state["lastUserInput"] = focusStr;
+                        }
+                    }
                 }
 
                 if (toolName == "update_steps")
@@ -564,6 +594,8 @@ namespace AntigravityTaskEta
             state["toolTotalMs"] = 0L;
             state["invocationCount"] = 0L;
             state["toolCallCount"] = 0L;
+            state["workToolCount"] = 0L;
+            state["focusTitle"] = "";
             state["editsCount"] = 0L;
             state["cmdsAfterEditCount"] = 0L;
             state["heavyCallsCount"] = 0L;
@@ -1226,7 +1258,7 @@ namespace AntigravityTaskEta
             {
                 UpdateBaselineIfHigherRank(state, (int)Math.Round(explicitTargetSec * 0.96), (int)Math.Round(explicitTargetSec * 1.05), 3, "explicit_target");
             }
-            else if (archRank > prevArchRank || GetLong(state, "initialTotalMinSec", 0L) <= 0L)
+            else if ((archRank > prevArchRank && invSoFar <= 2 && elapsedSec <= 38.0) || GetLong(state, "initialTotalMinSec", 0L) <= 0L)
             {
                 int initHalfLow = (int)Math.Min(45.0, Math.Max(3.0, Math.Round(baseTurnSec * unstructBand * 0.80)));
                 int initHalfHigh = (int)Math.Min(55.0, Math.Max(4.0, Math.Round(baseTurnSec * unstructBand * 0.95)));
@@ -1237,11 +1269,15 @@ namespace AntigravityTaskEta
                 state["archetypeRank"] = archRank;
                 state["baselineSource"] = archetype;
             }
+            else if (archRank > prevArchRank)
+            {
+                state["archetypeRank"] = archRank;
+            }
 
             int fallbackPct = (int)Math.Round((elapsedSec / Math.Max(1.0, elapsedSec + remSurvivalMean)) * 100.0);
             fallbackPct = Math.Max(2, Math.Min(95, fallbackPct));
             int prevFbPct = GetPrevProgressPercent(state);
-            if (consecutiveErrors == 0 && archRank <= prevArchRank && fallbackPct < prevFbPct && prevFbPct < 95)
+            if (consecutiveErrors == 0 && fallbackPct < prevFbPct && prevFbPct < 95)
             {
                 fallbackPct = prevFbPct;
             }
@@ -1495,7 +1531,15 @@ namespace AntigravityTaskEta
             var prevEta = GetDict(state, "eta");
             if (prevEta == null) return 0;
             int p = (int)GetLong(prevEta, "progressPercent", 0L);
-            return p >= 100 ? 0 : p;
+            if (p >= 100) return 0;
+            long prevTot = GetLong(prevEta, "totalPointSec", 0L);
+            double curElap = GetLong(state, "activeElapsedMs", 0L) / 1000.0;
+            if (prevTot > 5L && curElap > 1.0)
+            {
+                int interpPrev = Math.Min(94, (int)Math.Round((Math.Max(0.0, curElap - 0.8) / (double)prevTot) * 100.0));
+                if (interpPrev > p) p = interpPrev;
+            }
+            return p;
         }
 
         private static string DetectPromptArchetype(string prompt)
@@ -1554,10 +1598,23 @@ namespace AntigravityTaskEta
             return false;
         }
 
+        private static bool IsZeroCostMetaTool(string toolName)
+        {
+            if (string.IsNullOrEmpty(toolName)) return false;
+            return toolName == "update_focus"
+                || toolName == "update_steps"
+                || toolName == "send_message"
+                || toolName == "manage_task"
+                || toolName == "manage_subagents"
+                || toolName.StartsWith("mcp_task-eta_");
+        }
+
         private static string DetectActualArchetype(Dictionary<string, object> state)
         {
-            long toolCalls = GetLong(state, "toolCallCount", 0L);
-            if (toolCalls == 0L) return "qa_plan";
+            long workCalls = state.ContainsKey("workToolCount")
+                ? GetLong(state, "workToolCount", 0L)
+                : GetLong(state, "toolCallCount", 0L);
+            if (workCalls == 0L) return "qa_plan";
 
             var recent = state.ContainsKey("recentTools") ? state["recentTools"] as ArrayList : null;
             string curTool = GetStr(state, "currentToolName", "");
@@ -1578,9 +1635,21 @@ namespace AntigravityTaskEta
             if (hasMutateOrCmd)
             {
                 string promptLow = GetStr(state, "lastUserInput", "").ToLowerInvariant();
-                bool heavyPrompt = ContainsAnyPrompt(promptLow, "编译", "构建", "压测", "实测", "回测", "重构", "升级", "推送", "部署", "发布", "多轮", "全面");
-                // Keep focused single-part / single-file creations (<= 6 tool calls, 0 errors, no heavy build/release request) in quick_make (~88s) instead of 214s deep software engineering!
-                if (!heavyPrompt && toolCalls <= 6L && GetLong(state, "consecutiveErrors", 0L) == 0L)
+                long edits = GetLong(state, "editsCount", 0L);
+                long cmdsAfterEdit = GetLong(state, "cmdsAfterEditCount", 0L);
+                long errs = GetLong(state, "consecutiveErrors", 0L);
+                long toolMs = GetLong(state, "toolTotalMs", 0L);
+
+                // 1. Read-only verification / smoke-test check (0 code edits, quick shell checks, 0 errors): ~55-70s quick_make tier
+                bool heavyLongSuite = ContainsAnyPrompt(promptLow, "压测", "长时间", "重构", "升级", "热更新", "编译并推送");
+                if (edits == 0L && workCalls <= 5L && toolMs < 25000L && errs == 0L && !heavyLongSuite)
+                {
+                    return "quick_make";
+                }
+
+                // 2. Single-artifact creation (1 doc/SVG/CAD part/file, <=1 follow-up command, <=6 domain work calls, 0 errors): ~55-85s quick_make tier
+                bool heavyEngineering = ContainsAnyPrompt(promptLow, "压测", "重构", "升级", "推送", "部署", "发布", "多轮", "热更新");
+                if (!heavyEngineering && edits <= 1L && cmdsAfterEdit <= 1L && workCalls <= 6L && errs == 0L)
                 {
                     return "quick_make";
                 }
@@ -1591,11 +1660,13 @@ namespace AntigravityTaskEta
 
         private static string DetectEffectiveArchetype(Dictionary<string, object> state)
         {
-            string actual = DetectActualArchetype(state);
-            if (GetLong(state, "toolCallCount", 0L) > 0L)
+            long workCalls = state.ContainsKey("workToolCount")
+                ? GetLong(state, "workToolCount", 0L)
+                : GetLong(state, "toolCallCount", 0L);
+            if (workCalls > 0L)
             {
-                // Real runtime tool behavior overrides initial prompt guess!
-                return actual;
+                // Real runtime domain tool behavior overrides initial prompt guess!
+                return DetectActualArchetype(state);
             }
             return DetectPromptArchetype(GetStr(state, "lastUserInput", ""));
         }
@@ -1609,10 +1680,10 @@ namespace AntigravityTaskEta
             else if (m.Contains("high") || m.Contains("xhigh")) mult = 1.0;
             else mult = 0.80;
 
-            if (archetype == "qa_plan") return Math.Max(14.0, Math.Round(56.0 * mult));
-            if (archetype == "inspect_audit") return Math.Max(22.0, Math.Round(78.0 * mult));
-            if (archetype == "quick_make") return Math.Max(28.0, Math.Round(88.0 * mult));
-            return Math.Max(45.0, Math.Round(156.0 * mult));
+            if (archetype == "qa_plan") return Math.Max(14.0, Math.Round(54.0 * mult));
+            if (archetype == "inspect_audit") return Math.Max(22.0, Math.Round(64.0 * mult));
+            if (archetype == "quick_make") return Math.Max(26.0, Math.Round(68.0 * mult));
+            return Math.Max(45.0, Math.Round(152.0 * mult));
         }
 
         private static ArrayList BuildAutoMissionStages(Dictionary<string, object> state, string inferredPhase, double expectedTurnSec, string missionStatus)
@@ -1837,6 +1908,7 @@ namespace AntigravityTaskEta
 
         private static void UpdateRecentTools(Dictionary<string, object> state, string toolName)
         {
+            if (IsZeroCostMetaTool(toolName)) return;
             var arr = state.ContainsKey("recentTools") ? state["recentTools"] as ArrayList : null;
             if (arr == null) arr = new ArrayList();
             arr.Add(toolName);

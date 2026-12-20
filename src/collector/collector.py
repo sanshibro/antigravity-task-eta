@@ -483,19 +483,22 @@ def recompute_eta(state: dict, ewma: dict, ts: int, ml: dict | None = None) -> N
 
     model_name = state.get("modelName", "auto")
     prompt_low = str(state.get("lastUserInput", "")).lower()
-    has_code_tools = any(t in ("edit_file", "write_file", "run_command") for t in (state.get("recentTools") or []))
-    has_read_tools = int(state.get("toolCallCount", 0)) > 0
-    heavy_kw = any(k in prompt_low for k in ("编译", "构建", "压测", "实测", "回测", "重构", "升级", "推送", "部署", "发布", "多轮", "全面"))
-    quick_kw = any(k in prompt_low for k in ("画一个", "画个", "小垫片", "尽快", "快速", "简单", "生成一个"))
+    meta_tools = {"update_focus", "update_steps", "send_message", "manage_task", "manage_subagents"}
+    real_recent = [t for t in (state.get("recentTools") or []) if t not in meta_tools and not str(t).startswith("mcp_task-eta_")]
+    has_edit_tools = any(t in ("edit_file", "write_file") for t in real_recent)
+    has_code_tools = has_edit_tools or ("run_command" in real_recent)
+    has_read_tools = len(real_recent) > 0
+    heavy_kw = any(k in prompt_low for k in ("压测", "重构", "升级", "推送", "部署", "发布", "多轮", "热更新"))
+    quick_kw = any(k in prompt_low for k in ("画一个", "画个", "小垫片", "尽快", "快速", "简单", "生成一个", "速查", "文档", "指南"))
     if has_code_tools:
-        archetype = "quick_make" if (not heavy_kw and int(state.get("toolCallCount", 0)) <= 6) else "code_build"
+        archetype = "quick_make" if (not heavy_kw and len(real_recent) <= 6) else "code_build"
     elif quick_kw and not heavy_kw:
         archetype = "quick_make"
     elif any(k in prompt_low for k in ("修改", "修复", "开发", "实现", "编译", "构建", "推送", "fix", "implement", "build", "deploy")):
         archetype = "code_build" if heavy_kw else "quick_make"
     else:
         archetype = "inspect_audit" if has_read_tools else "qa_plan"
-    arch_default = 156.0 if archetype == "code_build" else (88.0 if archetype == "quick_make" else (78.0 if archetype == "inspect_audit" else 56.0))
+    arch_default = 152.0 if archetype == "code_build" else (68.0 if archetype == "quick_make" else (64.0 if archetype == "inspect_audit" else 54.0))
     ewma_turn = float(ewma.get(f"turn_{archetype}:{model_name}", arch_default))
     px = extract_prompt_features(
         ewma_turn,
@@ -716,6 +719,12 @@ def main() -> int:
             in_flight[t_id] = ts
             state["currentActivity"] = f"调用工具: {t_name}"
             inspect_tool_for_explicit_target(state, t_name, t_args)
+            if t_name == "update_focus" and isinstance(t_args, dict):
+                f_str = str(t_args.get("focus", "")).strip()
+                if f_str:
+                    state["focusTitle"] = f_str
+                    if not str(state.get("lastUserInput", "")).strip():
+                        state["lastUserInput"] = f_str
             if t_name == "update_steps":
                 ingest_update_steps(state, t_args, ewma, ts)
             recompute_eta(state, ewma, ts, ml)

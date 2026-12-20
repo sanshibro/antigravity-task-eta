@@ -233,12 +233,13 @@ namespace AntigravityTaskEta
 
             bool hasMutationVerb = ContainsAny(low, "修改", "修复", "实现", "开发", "编写", "重构", "升级", "编译", "构建", "压测", "实测", "推送", "部署", "安装", "装到", "创建", "生成", "做起来", "implement", "fix", "build", "deploy");
             bool isConfirm = clean.Length <= 22 && !ContainsAny(low, "?", "？", "吗", "呢") && ContainsAny(low, "开始", "继续", "做起来", "执行", "开干", "搞起来", "go ahead", "proceed", "start");
-            bool isDoc = (ContainsAny(low, "语法", "教案", "试卷", "题库", "练习", "专题", "小测", "单词", "pdf", "docx", "ppt", "简历", "翻译", "自我鉴定")
+            bool isDoc = (ContainsAny(low, "语法", "教案", "试卷", "题库", "练习", "专题", "小测", "单词", "pdf", "docx", "ppt", "简历", "翻译", "自我鉴定", "速查", "文档", "指南", "手册", "readme", "cheatsheet")
                           || ContainsAny(low, "尽快", "快速", "简单", "小垫片", "画一个", "画个"))
-                         && !ContainsAny(low, "编译", "构建", "压测", "插件", "c#", "csc");
+                         && !ContainsAny(low, "编译", "构建", "压测", "重构", "热更新", "推送", "c#", "csc");
             bool isPureQa = !hasMutationVerb && !isConfirm && !hasAtt
                             && (ContainsAny(low, "?", "？", "吗", "是什么", "是啥", "为什么", "咋样", "总结一下", "接下来我们要做什么", "还要进行") || clean.Length <= 28);
-            bool isCode = ContainsAny(low, "代码", "插件", "开发", "实现", "修改", "修复", "重构", "升级", "前端", "服务端", "脚本", "bug", "implement", "refactor", "fix");
+            bool hasHardCodeVerb = ContainsAny(low, "代码", "修改", "修复", "重构", "升级", "编译", "前端", "服务端", "bug", "implement", "refactor", "fix");
+            bool isCode = hasHardCodeVerb || (!isDoc && ContainsAny(low, "插件", "开发", "实现", "脚本"));
             bool isVerify = ContainsAny(low, "编译", "构建", "测试", "压测", "实测", "校准", "回测", "训练", "验证", "build", "compile", "test", "benchmark");
             bool isHeavy = ContainsAny(low, "cad", "fea", "仿真", "建模", "浏览器", "子代理", "并发", "多轮", "长时间", "监督学习");
 
@@ -246,7 +247,7 @@ namespace AntigravityTaskEta
             x[8] = isPureQa ? 1.0 : 0.0;
             x[9] = isDoc ? 1.0 : 0.0;
             x[10] = isCode ? 1.0 : 0.0;
-            x[11] = isVerify ? 1.0 : 0.0;
+            x[11] = isVerify ? ((ewmaAnchorSec <= 80.0 && !hasHardCodeVerb && !ContainsAny(low, "压测", "长时间")) ? 0.30 : 1.0) : 0.0;
             x[12] = isHeavy ? 1.0 : 0.0;
             x[13] = Math.Max(-0.3, Math.Min(1.0, (CountSubTaskClauses(clean) - 1.3) / 3.0));
             return x;
