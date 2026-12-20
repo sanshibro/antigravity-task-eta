@@ -27,13 +27,15 @@ def extract_prompt_features(ewma_anchor: float, raw_prompt: str, prior_steps: in
     m = (model_name or "").lower()
     tier = -0.60 if ("flash-lite" in m or "flash_lite" in m) else (-0.35 if "flash" in m else (0.30 if "high" in m else 0.0))
     has_att = 1.0 if any(k in low for k in ("image/", "attachment:", ".png", ".jpg", "图片", "截图")) else 0.0
-    has_mut = any(k in low for k in ("修改", "修复", "实现", "开发", "编写", "重构", "升级", "编译", "构建", "压测", "实测", "推送", "部署", "安装", "装到", "创建", "生成", "做起来", "implement", "fix", "build", "deploy"))
+    is_mech = any(k in low for k in ("小垫片", "垫片", "外径", "内径", "倒角")) and any(k in low for k in ("mm", "step", "stl", "尽快", "快速"))
+    is_vis = (not is_mech) and any(k in low for k in ("画一个", "画一只", "画一幅", "画个", "绘制", "插画", "动画", "交互式", "看板", "仪表盘", "svg", "canvas", "generative_ui"))
+    has_mut = is_vis or any(k in low for k in ("修改", "修复", "实现", "开发", "编写", "重构", "升级", "编译", "构建", "压测", "实测", "推送", "部署", "安装", "装到", "创建", "生成", "做起来", "画", "绘", "设计", "制作", "做个", "做一个", "写个", "写一个", "implement", "fix", "build", "deploy", "draw", "render"))
     is_conf = 1.0 if (len(clean) <= 22 and not any(q in low for q in ("?", "？", "吗", "呢")) and any(k in low for k in ("开始", "继续", "做起来", "执行", "go ahead", "start"))) else 0.0
-    is_doc = 1.0 if (any(k in low for k in ("语法", "教案", "试卷", "题库", "专题", "pdf", "docx", "ppt", "简历", "翻译", "自我鉴定")) and not any(b in low for b in ("编译", "构建", "压测", "插件", "c#"))) else 0.0
-    is_qa = 1.0 if (not has_mut and not is_conf and not has_att and (any(k in low for k in ("?", "？", "吗", "是什么", "是啥", "为什么", "咋样", "总结一下", "接下来我们要做什么")) or len(clean) <= 28)) else 0.0
-    is_code = 1.0 if any(k in low for k in ("代码", "插件", "开发", "实现", "修改", "修复", "重构", "升级", "前端", "服务端", "implement", "fix")) else 0.0
+    is_doc = 1.0 if ((not is_vis) and any(k in low for k in ("语法", "教案", "试卷", "题库", "专题", "pdf", "docx", "ppt", "简历", "翻译", "自我鉴定", "速查", "文档", "指南", "readme")) and not any(b in low for b in ("编译", "构建", "压测", "重构", "c#"))) else 0.0
+    is_qa = 1.0 if (not has_mut and not is_conf and not has_att and any(k in low for k in ("?", "？", "吗", "呢", "是什么", "是啥", "为什么", "咋样", "总结一下", "接下来我们要做什么"))) else 0.0
+    is_code = 1.0 if (is_vis or any(k in low for k in ("代码", "修改", "修复", "重构", "升级", "前端", "服务端", "implement", "fix")) or (is_doc == 0.0 and any(k in low for k in ("插件", "开发", "实现")))) else 0.0
     is_ver = 1.0 if any(k in low for k in ("编译", "构建", "测试", "压测", "实测", "校准", "回测", "训练", "build", "test", "benchmark")) else 0.0
-    is_hvy = 1.0 if any(k in low for k in ("cad", "fea", "仿真", "浏览器", "子代理", "并发", "多轮", "监督学习")) else 0.0
+    is_hvy = 1.0 if (is_vis or any(k in low for k in ("cad", "fea", "仿真", "浏览器", "子代理", "并发", "多轮", "监督学习"))) else 0.0
     clauses = 1 + sum(1 for sp in ("同时", "并且", "以及", "另外", "还有", "1.", "2.", "3.") if sp in low)
     anc = max(6.0, ewma_anchor)
     return [
@@ -490,15 +492,19 @@ def recompute_eta(state: dict, ewma: dict, ts: int, ml: dict | None = None) -> N
     has_read_tools = len(real_recent) > 0
     heavy_kw = any(k in prompt_low for k in ("压测", "重构", "升级", "推送", "部署", "发布", "多轮", "热更新"))
     quick_kw = any(k in prompt_low for k in ("画一个", "画个", "小垫片", "尽快", "快速", "简单", "生成一个", "速查", "文档", "指南"))
-    if has_code_tools:
+    is_mech = any(k in prompt_low for k in ("小垫片", "垫片", "外径", "内径", "倒角")) and any(k in prompt_low for k in ("mm", "step", "stl", "尽快", "快速"))
+    is_vis = (not is_mech) and (state.get("detectedSkillWorkflow") == "generative_visual" or any(k in prompt_low for k in ("画一个", "画一只", "画一幅", "画个", "绘制", "插画", "动画", "交互式", "看板", "svg", "canvas")))
+    if is_vis:
+        archetype = "generative_visual"
+    elif has_code_tools:
         archetype = "quick_make" if (not heavy_kw and len(real_recent) <= 6) else "code_build"
     elif quick_kw and not heavy_kw:
         archetype = "quick_make"
-    elif any(k in prompt_low for k in ("修改", "修复", "开发", "实现", "编译", "构建", "推送", "fix", "implement", "build", "deploy")):
+    elif any(k in prompt_low for k in ("修改", "修复", "开发", "实现", "编译", "构建", "推送", "开始", "继续", "画", "生成", "fix", "implement", "build", "deploy")):
         archetype = "code_build" if heavy_kw else "quick_make"
     else:
         archetype = "inspect_audit" if has_read_tools else "qa_plan"
-    arch_default = 152.0 if archetype == "code_build" else (68.0 if archetype == "quick_make" else (64.0 if archetype == "inspect_audit" else 54.0))
+    arch_default = 148.0 if archetype == "generative_visual" else (152.0 if archetype == "code_build" else (68.0 if archetype == "quick_make" else (64.0 if archetype == "inspect_audit" else 54.0)))
     ewma_turn = float(ewma.get(f"turn_{archetype}:{model_name}", arch_default))
     px = extract_prompt_features(
         ewma_turn,
@@ -512,11 +518,12 @@ def recompute_eta(state: dict, ewma: dict, ts: int, ml: dict | None = None) -> N
     blended_turn = (0.82 * ml_pred + 0.18 * ewma_turn) if ml_samples >= 5 else ewma_turn
     exp_turn = float(exp_target) if exp_target > 0 else blended_turn
     diff = exp_turn - elapsed_sec
-    tau = max(6.0, exp_turn * 0.035) if exp_target > 0 else max(1.2, exp_turn * 0.075)
+    tau = max(6.0, exp_turn * 0.035) if exp_target > 0 else max(1.8, exp_turn * 0.085)
     soft_rem = 0.5 * (diff + (diff * diff + 4.0 * tau * tau) ** 0.5)
-    tail = (elapsed_sec - exp_turn) * (0.10 if exp_target > 0 else 0.22) if elapsed_sec > exp_turn else 0.0
-    err_add = max(5.0, min(20.0, exp_turn * 0.28)) * consec_err if consec_err > 0 else 0.0
-    rem_mean = max(1.0, soft_rem + tail + err_add)
+    tail = max(0.0, elapsed_sec - exp_turn * 0.85) * (0.12 if exp_target > 0 else 0.52) if elapsed_sec > exp_turn * 0.85 else 0.0
+    err_add = max(5.0, min(25.0, exp_turn * 0.28)) * consec_err if consec_err > 0 else 0.0
+    awaiting_deliv = (exp_target == 0) and (archetype in ("generative_visual", "code_build", "quick_make")) and not has_edit_tools and ("run_command" not in real_recent)
+    rem_mean = max(22.0 if awaiting_deliv else 2.0, soft_rem + tail + err_add)
 
     if exp_target > 0:
         update_baseline(state, round(exp_target * 0.96), round(exp_target * 1.05), 3, "explicit_target")

@@ -210,6 +210,7 @@ namespace AntigravityTaskEta
                 AttributeToActiveStep(state, "cmdMs", deltaMs, "后台长任务执行", false);
             }
             state["updatedAtMs"] = nowMs;
+            state["lastHookAtMs"] = nowMs;
 
             // Optional external sub-step progress file (only honor if updated within current mission!)
             string extPath = Path.Combine(extDir, convId + ".json");
@@ -257,6 +258,7 @@ namespace AntigravityTaskEta
                 {
                     long durMs = ClampToolOrLlmDuration(nowMs - startMs);
                     state["llmTotalMs"] = GetLong(state, "llmTotalMs", 0L) + durMs;
+                    RecordPhaseLlmMs(state, durMs);
                     AddBucketMs(state, "LLM Thinking", durMs);
                     AttributeToActiveStep(state, "llmMs", durMs, "LLM 推理回复", false);
                     UpdateEwma(ewma, "model:" + modelName, durMs / 1000.0);
@@ -275,6 +277,7 @@ namespace AntigravityTaskEta
                 {
                     long llmDurMs = ClampToolOrLlmDuration(nowMs - invStartMs);
                     state["llmTotalMs"] = GetLong(state, "llmTotalMs", 0L) + llmDurMs;
+                    RecordPhaseLlmMs(state, llmDurMs);
                     AddBucketMs(state, "LLM Thinking", llmDurMs);
                     AttributeToActiveStep(state, "llmMs", llmDurMs, "LLM 推理规划", false);
                     UpdateEwma(ewma, "model:" + modelName, llmDurMs / 1000.0);
@@ -302,6 +305,7 @@ namespace AntigravityTaskEta
                 state["currentActivity"] = DescribeToolActivity(toolName, toolArgs);
 
                 InspectToolForExplicitTarget(state, toolName, toolArgs, nowMs);
+                InspectToolForSkillWorkflow(state, toolName, toolArgs);
 
                 if (toolName == "update_focus" && toolArgs != null)
                 {
@@ -470,7 +474,7 @@ namespace AntigravityTaskEta
                     bool hadExplicitSteps = HasExplicitSteps(state);
                     if (GetLong(state, "explicitTargetSec", 0L) == 0L)
                     {
-                        string doneArchetype = DetectActualArchetype(state);
+                        string doneArchetype = DetectEffectiveArchetype(state);
                         UpdateEwmaAnchored(ewma, "turn_" + doneArchetype + ":" + modelName, (double)rawActiveSec, GetArchetypeDefaultSec(doneArchetype, modelName));
 
                         if (rawActiveSec >= 4L && rawActiveSec <= 2400L)
@@ -591,11 +595,16 @@ namespace AntigravityTaskEta
             state["agentActiveMs"] = 0L;
             state["backgroundElapsedMs"] = 0L;
             state["llmTotalMs"] = 0L;
+            state["llmPhasePlanMs"] = 0L;
+            state["llmPhaseGenMs"] = 0L;
+            state["llmPhaseWrapMs"] = 0L;
             state["toolTotalMs"] = 0L;
             state["invocationCount"] = 0L;
             state["toolCallCount"] = 0L;
             state["workToolCount"] = 0L;
             state["focusTitle"] = "";
+            state["detectedSkillWorkflow"] = "";
+            state["hasCreationIntent"] = false;
             state["editsCount"] = 0L;
             state["cmdsAfterEditCount"] = 0L;
             state["heavyCallsCount"] = 0L;
@@ -1208,10 +1217,15 @@ namespace AntigravityTaskEta
                 return;
             }
 
-            // Tier 2: Supervised Log-Bayesian Ridge + Archetype Survival
+            // Tier 2: Supervised Log-Bayesian Ridge + Heavy-Tail Archetype Survival
             string modelName = GetStr(state, "modelName", "auto");
             string archetype = DetectEffectiveArchetype(state);
             state["taskArchetype"] = archetype;
+            bool creationIntent = GetBool(state, "hasCreationIntent", false) || HasCreationPromptIntent(missionPrompt)
+                                  || archetype == "generative_visual" || archetype == "code_build" || archetype == "quick_make";
+            if (archetype == "short_qa" || archetype == "qa_plan" || archetype == "inspect_audit") creationIntent = false;
+            state["hasCreationIntent"] = creationIntent;
+
             string ewmaTurnKey = "turn_" + archetype + ":" + modelName;
             double defaultArchSec = GetArchetypeDefaultSec(archetype, modelName);
             double ewmaTurnSec = GetEwmaValue(ewma, ewmaTurnKey, defaultArchSec);
@@ -1219,49 +1233,73 @@ namespace AntigravityTaskEta
             double[] promptX = SupervisedEtaEngine.ExtractPromptFeatures(ewmaTurnSec, missionPrompt, false, priorSessionSteps, prevMissionSec, modelName);
             double epStdPrompt;
             double mlPromptPredSec = SupervisedEtaEngine.PredictPromptSec(mlModel, promptX, out epStdPrompt);
+            // For freshly introduced specialized archetypes (short_qa / generative_visual), anchor closer to domain prior until online RLS adapts
+            double mlWeight = (archetype == "generative_visual" || archetype == "short_qa") ? 0.45 : 0.80;
             double baseTurnSec = mlPromptSamples >= 5
-                ? (0.82 * mlPromptPredSec + 0.18 * ewmaTurnSec)
+                ? (mlWeight * mlPromptPredSec + (1.0 - mlWeight) * ewmaTurnSec)
                 : ewmaTurnSec;
+            if (archetype == "generative_visual")
+            {
+                baseTurnSec = Math.Max(defaultArchSec * 0.88, baseTurnSec);
+            }
+            else if (archetype == "short_qa")
+            {
+                baseTurnSec = Math.Min(32.0, baseTurnSec);
+            }
             ArrayList mlPromptFactors = SupervisedEtaEngine.ExplainTopFactors(mlModel, promptX, false);
             string inferredPhase = InferTrajectoryPhase(state);
 
             double expectedTurnSec = explicitTargetSec > 0 ? (double)explicitTargetSec : baseTurnSec;
 
-            // Smooth softplus conditional remaining time (scaled tau avoids artificial upward bias at t=0)
+            // Heavy-tail Pareto / Softplus conditional remaining time (prevents "forever 9s left" on long code/SVG generation)
             double diff = expectedTurnSec - elapsedSec;
-            double tau = explicitTargetSec > 0 ? Math.Max(6.0, expectedTurnSec * 0.035) : Math.Max(1.2, expectedTurnSec * 0.075);
+            double tau = explicitTargetSec > 0 ? Math.Max(6.0, expectedTurnSec * 0.035) : Math.Max(1.8, expectedTurnSec * 0.085);
             double softRem = 0.5 * (diff + Math.Sqrt(diff * diff + 4.0 * tau * tau));
-            double overrunTail = elapsedSec > expectedTurnSec
-                ? (elapsedSec - expectedTurnSec) * (explicitTargetSec > 0 ? 0.10 : 0.22)
+            double overrunSlope = explicitTargetSec > 0 ? 0.12 : 0.52;
+            double overrunTail = elapsedSec > expectedTurnSec * 0.85
+                ? Math.Max(0.0, elapsedSec - expectedTurnSec * 0.85) * overrunSlope
                 : 0.0;
-            double errAddUnstruct = consecutiveErrors > 0 ? Math.Max(5.0, Math.Min(20.0, expectedTurnSec * 0.28)) * consecutiveErrors : 0.0;
-            double remSurvivalMean = Math.Max(1.0, softRem + overrunTail + errAddUnstruct);
-            if (explicitTargetSec == 0 && mlDynSamples >= 20 && invSoFar >= 2 && elapsedSec >= 5.0)
+            double errAddUnstruct = consecutiveErrors > 0 ? Math.Max(5.0, Math.Min(25.0, expectedTurnSec * 0.28)) * consecutiveErrors : 0.0;
+            double remSurvivalMean = Math.Max(2.0, softRem + overrunTail + errAddUnstruct);
+            bool awaitingFirstDeliverable = explicitTargetSec == 0 && creationIntent && GetLong(state, "editsCount", 0L) == 0L && heavySoFar == 0L;
+            if (explicitTargetSec == 0 && mlDynSamples >= 20 && invSoFar >= 2 && elapsedSec >= 5.0 && elapsedSec <= expectedTurnSec * 1.10
+                && !(archetype == "generative_visual" && awaitingFirstDeliverable))
             {
                 double[] zDyn = SupervisedEtaEngine.ExtractDynamicRemainingFeatures(
                     remSurvivalMean, elapsedSec, expectedTurnSec, invSoFar, toolsSoFar,
                     heavySoFar, editedUnverified, verifiedWrapup, false, 0.0, consecutiveErrors);
                 double mlDynRem = SupervisedEtaEngine.PredictDynamicRemainingSec(mlModel, zDyn);
-                remSurvivalMean = 0.72 * mlDynRem + 0.28 * remSurvivalMean;
+                remSurvivalMean = 0.65 * mlDynRem + 0.35 * remSurvivalMean;
+            }
+            // If mission has creation/coding intent and has NOT written any deliverable or run any domain command yet, reserve post-generation write+verify tail!
+            if (awaitingFirstDeliverable)
+            {
+                remSurvivalMean = Math.Max(remSurvivalMean, 22.0);
+            }
+            else if (explicitTargetSec == 0 && archetype == "generative_visual" && GetLong(state, "editsCount", 0L) >= 1L)
+            {
+                // Posterior variance collapse: once the self-contained HTML/SVG artifact is written to disk, only brief verification/embed output (~15-26s) remains!
+                double postArtifactRem = consecutiveErrors > 0 ? 36.0 : (GetLong(state, "editsCount", 0L) >= 2L ? 14.0 : 22.0);
+                remSurvivalMean = Math.Min(remSurvivalMean, postArtifactRem);
             }
 
             bool hasLearnedTurnPrior = (ewma != null && ewma.ContainsKey(ewmaTurnKey)) || mlPromptSamples >= 5;
             double unstructBand = mlPromptSamples >= 5
                 ? SupervisedEtaEngine.GetConformalHalfBandRatio(mlModel, epStdPrompt, false)
-                : GetEwmaValue(ewma, "err_band:unstructured", hasLearnedTurnPrior ? 0.07 : 0.09);
-            unstructBand = Math.Max(0.05, Math.Min(0.15, unstructBand));
+                : GetEwmaValue(ewma, "err_band:unstructured", hasLearnedTurnPrior ? 0.09 : 0.12);
+            unstructBand = Math.Max(0.07, Math.Min(0.22, unstructBand));
 
-            // Allow baseline upgrade when runtime tools promote archetype (qa_plan:1 -> quick_make:2 -> code_build:3)
-            int archRank = archetype == "code_build" ? 3 : (archetype == "quick_make" ? 2 : 1);
-            int prevArchRank = (int)GetLong(state, "archetypeRank", 0L);
+            // Allow baseline upgrade when runtime tools or SKILL.md sniffer promote archetype upward
+            int archRank = GetArchetypeRank(archetype);
+            int prevArchRank = (int)GetLong(state, "archetypeRank", -1L);
             if (explicitTargetSec > 0)
             {
                 UpdateBaselineIfHigherRank(state, (int)Math.Round(explicitTargetSec * 0.96), (int)Math.Round(explicitTargetSec * 1.05), 3, "explicit_target");
             }
-            else if ((archRank > prevArchRank && invSoFar <= 2 && elapsedSec <= 38.0) || GetLong(state, "initialTotalMinSec", 0L) <= 0L)
+            else if ((archRank > prevArchRank && invSoFar <= 2 && elapsedSec <= 45.0) || GetLong(state, "initialTotalMinSec", 0L) <= 0L)
             {
-                int initHalfLow = (int)Math.Min(45.0, Math.Max(3.0, Math.Round(baseTurnSec * unstructBand * 0.80)));
-                int initHalfHigh = (int)Math.Min(55.0, Math.Max(4.0, Math.Round(baseTurnSec * unstructBand * 0.95)));
+                int initHalfLow = (int)Math.Min(55.0, Math.Max(4.0, Math.Round(baseTurnSec * unstructBand * 0.85)));
+                int initHalfHigh = (int)Math.Min(70.0, Math.Max(5.0, Math.Round(baseTurnSec * unstructBand * 1.05)));
                 int basePoint = (int)Math.Max(12, Math.Round(baseTurnSec));
                 state["initialTotalMinSec"] = Math.Max(8, basePoint - initHalfLow);
                 state["initialTotalMaxSec"] = basePoint + initHalfHigh;
@@ -1275,13 +1313,22 @@ namespace AntigravityTaskEta
             }
 
             int fallbackPct = (int)Math.Round((elapsedSec / Math.Max(1.0, elapsedSec + remSurvivalMean)) * 100.0);
+            if (awaitingFirstDeliverable && fallbackPct > 56)
+            {
+                // Asymptotic soft cap at 68% before first deliverable (write_file / edit_file / domain tool) is executed!
+                fallbackPct = Math.Min(68, 56 + (int)Math.Round(12.0 * (1.0 - Math.Exp(-(fallbackPct - 56) / 22.0))));
+            }
             fallbackPct = Math.Max(2, Math.Min(95, fallbackPct));
             int prevFbPct = GetPrevProgressPercent(state);
-            if (consecutiveErrors == 0 && fallbackPct < prevFbPct && prevFbPct < 95)
+            int maxRatchet = awaitingFirstDeliverable ? 68 : 95;
+            if (consecutiveErrors == 0 && fallbackPct < prevFbPct && prevFbPct < maxRatchet)
             {
                 fallbackPct = prevFbPct;
             }
-            string fallbackConf = (explicitTargetSec > 0 || hasLearnedTurnPrior) ? "medium" : "medium";
+            bool isOverrunning = explicitTargetSec == 0 && elapsedSec > expectedTurnSec * 1.15;
+            string fallbackConf = isOverrunning
+                ? "low"
+                : ((explicitTargetSec > 0 || (verifiedWrapup && mlPromptSamples >= 20)) ? "high" : "medium");
 
             var ext = GetDict(state, "externalProgress");
             if (ext != null && ext.ContainsKey("percent"))
@@ -1292,9 +1339,10 @@ namespace AntigravityTaskEta
                 fallbackConf = "medium";
             }
 
-            int fbRemPoint = (int)Math.Max(1, Math.Round(remSurvivalMean));
-            int fbHalfLow = (int)Math.Min(75.0, Math.Max(1.0, Math.Round(remSurvivalMean * (explicitTargetSec > 0 ? 0.03 : unstructBand * 0.80))));
-            int fbHalfHigh = (int)Math.Min(90.0, Math.Max(2.0, Math.Round(remSurvivalMean * (explicitTargetSec > 0 ? 0.045 : unstructBand * 0.95) + consecutiveErrors * 10.0)));
+            int fbRemPoint = (int)Math.Max(2, Math.Round(remSurvivalMean));
+            double bandScale = isOverrunning ? Math.Max(0.22, unstructBand * 1.8) : unstructBand;
+            int fbHalfLow = (int)Math.Min(90.0, Math.Max(2.0, Math.Round(remSurvivalMean * (explicitTargetSec > 0 ? 0.03 : bandScale * 0.85))));
+            int fbHalfHigh = (int)Math.Min(120.0, Math.Max(3.0, Math.Round(remSurvivalMean * (explicitTargetSec > 0 ? 0.045 : bandScale * 1.15) + consecutiveErrors * 10.0)));
             int fbMin = Math.Max(1, fbRemPoint - fbHalfLow);
             int fbMax = Math.Max(fbMin + 2, fbRemPoint + fbHalfHigh);
             int fbTotalPoint = elapInt + fbRemPoint;
@@ -1302,7 +1350,6 @@ namespace AntigravityTaskEta
             int fbTotalMax = elapInt + fbMax;
 
             // Write auto-synthesized whole-mission pipeline stages into BOTH steps and autoStages
-            // so already-open UI tabs (even from earlier versions) auto-refresh and clear old steps immediately!
             var liveAutoStages = BuildAutoMissionStages(state, inferredPhase, baseTurnSec, status);
             state["steps"] = liveAutoStages;
             state["autoStages"] = liveAutoStages;
@@ -1321,7 +1368,8 @@ namespace AntigravityTaskEta
                 { "initialTotalMaxSec", (int)GetLong(state, "initialTotalMaxSec", fbTotalMax) },
                 { "baselineSource", GetStr(state, "baselineSource", "unstructured") },
                 { "explicitTargetSec", explicitTargetSec },
-                { "confidence", mlPromptSamples >= 20 ? "high" : fallbackConf },
+                { "awaitingDeliverable", awaitingFirstDeliverable },
+                { "confidence", fallbackConf },
                 { "mode", explicitTargetSec > 0 ? "target_anchored_survival" : (mlPromptSamples >= 5 ? "supervised_bayesian_prompt" : "trajectory_survival") },
                 { "mlActive", mlPromptSamples >= 5 },
                 { "mlSampleCount", mlPromptSamples },
@@ -1542,12 +1590,111 @@ namespace AntigravityTaskEta
             return p;
         }
 
+        private static void RecordPhaseLlmMs(Dictionary<string, object> state, long durMs)
+        {
+            if (durMs <= 0L) return;
+            long workCalls = state.ContainsKey("workToolCount") ? GetLong(state, "workToolCount", 0L) : GetLong(state, "toolCallCount", 0L);
+            long edits = GetLong(state, "editsCount", 0L);
+            long cmdsAfter = GetLong(state, "cmdsAfterEditCount", 0L);
+            if (workCalls == 0L)
+            {
+                state["llmPhasePlanMs"] = GetLong(state, "llmPhasePlanMs", 0L) + durMs;
+            }
+            else if (edits == 0L && cmdsAfter == 0L)
+            {
+                state["llmPhaseGenMs"] = GetLong(state, "llmPhaseGenMs", 0L) + durMs;
+            }
+            else
+            {
+                state["llmPhaseWrapMs"] = GetLong(state, "llmPhaseWrapMs", 0L) + durMs;
+            }
+        }
+
+        private static void InspectToolForSkillWorkflow(Dictionary<string, object> state, string toolName, Dictionary<string, object> toolArgs)
+        {
+            if (toolName == "read_file" && toolArgs != null)
+            {
+                string p = GetStr(toolArgs, "Path", "").ToLowerInvariant().Replace('\\', '/');
+                if (p.Contains("skill.md") || p.Contains("/skills/"))
+                {
+                    if (ContainsAnyPrompt(p, "generative_ui", "mcp-app-development", "/theme/", "canva", "figma"))
+                    {
+                        state["detectedSkillWorkflow"] = "generative_visual";
+                        state["hasCreationIntent"] = true;
+                    }
+                    else if (ContainsAnyPrompt(p, "cad-", "gemcad-", "easyeda", "robotics"))
+                    {
+                        if (GetStr(state, "detectedSkillWorkflow", "") != "generative_visual")
+                        {
+                            state["detectedSkillWorkflow"] = "cad_cae";
+                            state["hasCreationIntent"] = true;
+                        }
+                    }
+                    else if (ContainsAnyPrompt(p, "run-workflow", "swarm", "tavily-research", "netlify-database", "netlify-server", "netlify-mcp-servers"))
+                    {
+                        if (string.IsNullOrEmpty(GetStr(state, "detectedSkillWorkflow", "")))
+                        {
+                            state["detectedSkillWorkflow"] = "deep_engineering";
+                        }
+                    }
+                    else if (string.IsNullOrEmpty(GetStr(state, "detectedSkillWorkflow", "")))
+                    {
+                        state["detectedSkillWorkflow"] = "standard_skill";
+                    }
+                }
+            }
+            else if (toolName == "invoke_subagent" && toolArgs != null)
+            {
+                string tName = GetStr(toolArgs, "TypeName", "").ToLowerInvariant();
+                if (tName == "image-generator" || tName == "browser")
+                {
+                    state["hasCreationIntent"] = true;
+                }
+            }
+        }
+
+        private static bool HasCreationPromptIntent(string prompt)
+        {
+            string s = (prompt ?? "").ToLowerInvariant();
+            if (string.IsNullOrEmpty(s)) return false;
+            return ContainsAnyPrompt(s,
+                "画", "绘", "设计", "制作", "做个", "做一个", "写个", "写一个", "生成", "创建",
+                "修改", "修复", "实现", "编写", "重构", "升级", "开发", "开始", "继续", "做起来",
+                "draw", "render", "create", "implement", "fix", "refactor", "build");
+        }
+
+        private static int GetArchetypeRank(string archetype)
+        {
+            if (archetype == "generative_visual") return 4;
+            if (archetype == "code_build") return 3;
+            if (archetype == "quick_make") return 2;
+            if (archetype == "short_qa") return 0;
+            return 1;
+        }
+
         private static string DetectPromptArchetype(string prompt)
         {
             string s = (prompt ?? "").ToLowerInvariant().Trim();
             if (string.IsNullOrEmpty(s)) return "qa_plan";
 
-            // Strong planning / Q&A / explanation / review intent markers -> single-pass internal planning (~45-68s), NOT multi-tool build!
+            bool isMechFastPart = ContainsAnyPrompt(s, "小垫片", "垫片", "螺栓", "螺母", "外径", "内径", "倒角", "公差")
+                                  && ContainsAnyPrompt(s, "mm", "step", "stl", "尽快", "快速", "简单");
+            bool isCreativeVisual = !isMechFastPart && (
+                ContainsAnyPrompt(s, "画一个", "画一只", "画一幅", "画个", "绘制", "插画", "动画", "交互式", "看板", "仪表盘", "小游戏", "可视化组件", "generative_ui", "canvas")
+                || (ContainsAnyPrompt(s, "画", "设计", "制作", "做一个", "做个", "写一个") && ContainsAnyPrompt(s, "svg", "网页", "界面", "页面", "前端", "海报", "图标", "自行车", "人物", "动物", "场景"))
+            );
+            if (isCreativeVisual)
+                return "generative_visual";
+
+            // Brief yes/no or status check-in question (e.g. "接下来我们还要进行多轮测试吗", ~9-24s)
+            bool hasHardAction = ContainsAnyPrompt(s, "修改", "修复", "实现", "开发", "编写", "重构", "升级", "编译", "构建", "压测", "实测", "推送", "部署", "生成", "创建", "画");
+            if (!hasHardAction && s.Length <= 22 && ContainsAnyPrompt(s, "?", "？", "吗", "呢"))
+                return "short_qa";
+
+            // Deep post-mortem / root-cause audit prompts ("帮我好好分析一下问题") read multiple logs & transcripts (~75-140s)
+            if (ContainsAnyPrompt(s, "分析一下问题", "好好分析", "排查一下原因", "定位根因"))
+                return "quick_make";
+
             string[] planOrQaMarkers = {
                 "规划", "构思", "设计一个", "方案", "总结", "举例", "为什么", "为啥",
                 "咋样", "怎么样", "是什么", "怎么理解", "解释", "介绍", "对比", "区别",
@@ -1577,8 +1724,12 @@ namespace AntigravityTaskEta
                 if (s.Contains(im) && !hasImmediateExec) return "inspect_audit";
             }
 
+            // Short execution trigger ("开始", "继续", "做起来") inherits full engineering build tier
+            if (s.Length <= 16 && ContainsAnyPrompt(s, "开始", "继续", "做起来", "开干", "搞起来"))
+                return "code_build";
+
             bool hasHeavyPipeline = ContainsAnyPrompt(s, "编译", "构建", "压测", "实测", "回测", "重构", "升级", "推送", "部署", "发布", "多步", "全面", "监督学习", "refactor", "benchmark", "deploy");
-            bool hasQuickMake = ContainsAnyPrompt(s, "画一个", "画个", "小垫片", "零件", "尽快", "快速", "简单", "生成一份", "生成一个", "写个", "脚本");
+            bool hasQuickMake = isMechFastPart || ContainsAnyPrompt(s, "小垫片", "零件", "尽快", "快速", "简单", "生成一份", "生成一个", "写个", "脚本", "速查", "指南");
             if (hasQuickMake && !hasHeavyPipeline)
                 return "quick_make";
 
@@ -1660,15 +1811,35 @@ namespace AntigravityTaskEta
 
         private static string DetectEffectiveArchetype(Dictionary<string, object> state)
         {
+            string promptArch = DetectPromptArchetype(GetStr(state, "lastUserInput", ""));
+            string skillWf = GetStr(state, "detectedSkillWorkflow", "");
+            if (skillWf == "generative_visual")
+            {
+                return "generative_visual";
+            }
+            if (skillWf == "deep_engineering" && GetArchetypeRank(promptArch) < 3)
+            {
+                promptArch = "code_build";
+            }
+            else if (skillWf == "cad_cae" && GetArchetypeRank(promptArch) < 2)
+            {
+                promptArch = "quick_make";
+            }
+
             long workCalls = state.ContainsKey("workToolCount")
                 ? GetLong(state, "workToolCount", 0L)
                 : GetLong(state, "toolCallCount", 0L);
             if (workCalls > 0L)
             {
-                // Real runtime domain tool behavior overrides initial prompt guess!
-                return DetectActualArchetype(state);
+                string actualArch = DetectActualArchetype(state);
+                // NEVER allow preliminary read_file calls (inspect_audit, rank 1) to demote a higher-rank creation/coding intent!
+                if (GetArchetypeRank(actualArch) >= GetArchetypeRank(promptArch))
+                {
+                    return actualArch;
+                }
+                return promptArch;
             }
-            return DetectPromptArchetype(GetStr(state, "lastUserInput", ""));
+            return promptArch;
         }
 
         private static double GetArchetypeDefaultSec(string archetype, string modelName)
@@ -1676,13 +1847,15 @@ namespace AntigravityTaskEta
             string m = (modelName ?? "").ToLowerInvariant();
             double mult = 1.0;
             if (m.Contains("flash-lite") || m.Contains("flash_lite")) mult = 0.35;
-            else if (m.Contains("flash")) mult = 0.50;
+            else if (m.Contains("flash")) mult = 0.52;
             else if (m.Contains("high") || m.Contains("xhigh")) mult = 1.0;
             else mult = 0.80;
 
+            if (archetype == "short_qa") return Math.Max(10.0, Math.Round(24.0 * mult));
             if (archetype == "qa_plan") return Math.Max(14.0, Math.Round(54.0 * mult));
             if (archetype == "inspect_audit") return Math.Max(22.0, Math.Round(64.0 * mult));
             if (archetype == "quick_make") return Math.Max(26.0, Math.Round(68.0 * mult));
+            if (archetype == "generative_visual") return Math.Max(55.0, Math.Round(148.0 * mult));
             return Math.Max(45.0, Math.Round(152.0 * mult));
         }
 
@@ -1690,6 +1863,14 @@ namespace AntigravityTaskEta
         {
             string archetype = DetectEffectiveArchetype(state);
             long llmMs = GetLong(state, "llmTotalMs", 0L);
+            long planPhaseLlm = GetLong(state, "llmPhasePlanMs", 0L);
+            long genPhaseLlm = GetLong(state, "llmPhaseGenMs", 0L);
+            long wrapPhaseLlm = GetLong(state, "llmPhaseWrapMs", 0L);
+            if ((planPhaseLlm + genPhaseLlm + wrapPhaseLlm) == 0L && llmMs > 0L)
+            {
+                planPhaseLlm = llmMs;
+            }
+
             var bd = GetDict(state, "pluginBreakdownMs");
             long coreMs = GetLong(bd, "Core Tools", 0L);
             long cmdMs = GetLong(bd, "Shell & Commands", 0L);
@@ -1704,33 +1885,63 @@ namespace AntigravityTaskEta
             }
 
             bool isDone = missionStatus == "completed";
+            long workCalls = state.ContainsKey("workToolCount") ? GetLong(state, "workToolCount", 0L) : GetLong(state, "toolCallCount", 0L);
+            long edits = GetLong(state, "editsCount", 0L);
+            bool inPostToolLlm = workCalls > 0L && GetLong(state, "currentToolStartMs", 0L) == 0L && GetLong(state, "currentInvocationStartMs", 0L) > 0L;
             var stages = new ArrayList();
 
-            // 1. Pure Planning / Q&A Archetype (0 tools): ONLY render the 2 real stages so finished tasks read 2/2 Done (never 2/4 with fake coding stages!)
-            if (archetype == "qa_plan" && GetLong(state, "toolCallCount", 0L) == 0L)
+            // 1. Pure Planning / Q&A Archetype (0 domain tools): 2 real stages -> 2/2 Done
+            if ((archetype == "qa_plan" || archetype == "short_qa") && workCalls == 0L)
             {
                 long thinkMs = isDone ? (long)(llmMs * 0.78) : llmMs;
                 long replyMs = isDone ? Math.Max(1000L, llmMs - thinkMs) : 0L;
-                stages.Add(MakeAutoStage("1. 问题解析与内部思考规划", "调研探索", isDone ? "done" : "in_progress", thinkMs, 0L, 0L, 0L, (int)Math.Max(8, Math.Round(expectedTurnSec * 0.75))));
-                stages.Add(MakeAutoStage("2. 方案组织与回复输出", "通用执行", isDone ? "done" : "pending", replyMs, 0L, 0L, 0L, (int)Math.Max(5, Math.Round(expectedTurnSec * 0.25))));
+                stages.Add(MakeAutoStage("1. 问题解析与内部思考规划", "调研探索", isDone ? "done" : "in_progress", thinkMs, 0L, 0L, 0L, (int)Math.Max(6, Math.Round(expectedTurnSec * 0.75))));
+                stages.Add(MakeAutoStage("2. 方案组织与回复输出", "通用执行", isDone ? "done" : "pending", replyMs, 0L, 0L, 0L, (int)Math.Max(4, Math.Round(expectedTurnSec * 0.25))));
                 return stages;
             }
 
-            // 2. Read-Only Inspection Archetype (read_file / search_web only, no code edits or commands): 3 real stages -> 3/3 Done!
+            // 2. Generative UI / Interactive SVG & Visual Creation Archetype: 3 domain-accurate stages
+            if (archetype == "generative_visual")
+            {
+                bool specLoaded = workCalls > 0L || edits > 0L || isDone;
+                bool widgetWritten = edits > 0L || isDone;
+                // Once read_file(SKILL.md) finishes (or immediately if generating without read_file after initial turn), Stage 2 owns all generation thinking!
+                string s1St = (specLoaded || isDone) ? "done" : "in_progress";
+                string s2St = widgetWritten ? "done" : (specLoaded ? "in_progress" : "pending");
+                string s3St = isDone ? "done" : (edits > 0L ? "in_progress" : "pending");
+
+                long s1Core = edits > 0L ? Math.Min(coreMs, 250L) : coreMs;
+                long s2Core = edits > 0L ? Math.Max(0L, coreMs - s1Core) : 0L;
+                long s2Llm = genPhaseLlm + (!specLoaded ? 0L : 0L);
+                long s3Llm = isDone && wrapPhaseLlm == 0L ? Math.Min(4000L, Math.Max(1000L, llmMs / 10)) : wrapPhaseLlm;
+                if (isDone && s2Llm == 0L && llmMs > planPhaseLlm) s2Llm = Math.Max(0L, llmMs - planPhaseLlm - s3Llm);
+
+                stages.Add(MakeAutoStage("1. 需求解析与 UI/绘图规范加载", "调研探索", s1St, planPhaseLlm, s1Core, 0L, pluginMs, (int)Math.Max(10, Math.Round(expectedTurnSec * 0.12))));
+                stages.Add(MakeAutoStage("2. 交互组件与矢量图形代码生成", "编码实现", s2St, s2Llm, s2Core, cmdMs, 0L, (int)Math.Max(45, Math.Round(expectedTurnSec * 0.74))));
+                stages.Add(MakeAutoStage("3. 组件落盘校验与内联渲染输出", "通用执行", s3St, s3Llm, 0L, 0L, 0L, (int)Math.Max(12, Math.Round(expectedTurnSec * 0.14))));
+                return stages;
+            }
+
+            // 3. Read-Only Inspection Archetype: advance to Stage 3 during post-read synthesis thinking, zero ghost time on pending!
             if (archetype == "inspect_audit")
             {
-                long planMs = Math.Min(llmMs, Math.Max(2000L, llmMs / 2));
-                long synthMs = Math.Max(0L, llmMs - planMs);
-                bool hasTools = (coreMs + pluginMs) > 0L || GetLong(state, "toolCallCount", 0L) > 0L;
-                stages.Add(MakeAutoStage("1. 检索意图与问题分析", "调研探索", (hasTools || isDone) ? "done" : "in_progress", planMs, 0L, 0L, 0L, (int)Math.Max(8, Math.Round(expectedTurnSec * 0.30))));
-                stages.Add(MakeAutoStage("2. 上下文读取与信息核对", "调研探索", isDone ? "done" : (hasTools ? "in_progress" : "pending"), 0L, coreMs, 0L, pluginMs, (int)Math.Max(8, Math.Round(expectedTurnSec * 0.35))));
-                stages.Add(MakeAutoStage("3. 结论汇总与回复输出", "通用执行", isDone ? "done" : "pending", isDone ? Math.Max(1000L, synthMs) : synthMs, 0L, 0L, 0L, (int)Math.Max(8, Math.Round(expectedTurnSec * 0.35))));
+                bool hasTools = (coreMs + pluginMs) > 0L || workCalls > 0L;
+                bool synthesizing = isDone || (hasTools && inPostToolLlm);
+                string s1St = (hasTools || isDone) ? "done" : "in_progress";
+                string s2St = synthesizing ? "done" : (hasTools ? "in_progress" : "pending");
+                string s3St = isDone ? "done" : (synthesizing ? "in_progress" : "pending");
+
+                long s1Llm = planPhaseLlm > 0L ? planPhaseLlm : Math.Min(llmMs, 6000L);
+                long s3Llm = Math.Max(0L, llmMs - s1Llm);
+                stages.Add(MakeAutoStage("1. 检索意图与问题分析", "调研探索", s1St, s1Llm, 0L, 0L, 0L, (int)Math.Max(8, Math.Round(expectedTurnSec * 0.25))));
+                stages.Add(MakeAutoStage("2. 上下文读取与信息核对", "调研探索", s2St, 0L, coreMs, cmdMs, pluginMs, (int)Math.Max(6, Math.Round(expectedTurnSec * 0.25))));
+                stages.Add(MakeAutoStage("3. 深度分析与结论回复输出", "通用执行", s3St, s3Llm, 0L, 0L, 0L, (int)Math.Max(10, Math.Round(expectedTurnSec * 0.50))));
                 return stages;
             }
 
-            // 3. Full Code / Build Execution Archetype (when update_steps wasn't explicitly invoked)
+            // 4. Full Code / Build / Quick-Make Execution Archetype
             var recent = state.ContainsKey("recentTools") ? state["recentTools"] as ArrayList : null;
-            bool hasRead = false, hasEdit = false, hasCmd = false;
+            bool hasRead = false, hasEdit = edits > 0L, hasCmd = false;
             if (recent != null)
             {
                 foreach (object r in recent)
@@ -1741,22 +1952,37 @@ namespace AntigravityTaskEta
                     else if (rt == "run_command" || rt.StartsWith("mcp_")) hasCmd = true;
                 }
             }
-            int activeIdx = isDone ? 4 : (hasCmd ? 2 : (hasEdit ? 2 : (hasRead ? 1 : 0)));
-            long planLlmMs = (hasRead || hasEdit || hasCmd) ? Math.Min(llmMs, Math.Max(3000L, llmMs / 3)) : llmMs;
-            long execLlmMs = Math.Max(0L, llmMs - planLlmMs);
+            // Key causal fix: once read_file completes and the next LLM invocation begins (inPostToolLlm), advance activeIdx from 1 (Read) to 2 (Code/Artifact Generation)!
+            int activeIdx = isDone ? 4 : ((hasCmd || hasEdit || (hasRead && inPostToolLlm)) ? 2 : (hasRead ? 1 : 0));
+            if (hasEdit && !hasCmd && inPostToolLlm && edits >= 1L && archetype == "quick_make")
+            {
+                activeIdx = 3;
+            }
+            long sPlanLlm = planPhaseLlm > 0L ? planPhaseLlm : ((hasRead || hasEdit || hasCmd) ? Math.Min(llmMs, Math.Max(3000L, llmMs / 4)) : llmMs);
+            long sExecLlm = genPhaseLlm > 0L ? genPhaseLlm : Math.Max(0L, llmMs - sPlanLlm - wrapPhaseLlm);
+            long sWrapLlm = wrapPhaseLlm > 0L ? wrapPhaseLlm : (isDone ? Math.Max(1000L, (llmMs - sPlanLlm) / 4) : 0L);
 
-            stages.Add(MakeAutoStage("1. 需求理解与方案规划", "调研探索", activeIdx > 0 || isDone ? "done" : "in_progress", planLlmMs, 0L, 0L, 0L, (int)Math.Max(10, Math.Round(expectedTurnSec * 0.25))));
+            stages.Add(MakeAutoStage("1. 需求理解与方案规划", "调研探索", activeIdx > 0 || isDone ? "done" : "in_progress", sPlanLlm, 0L, 0L, 0L, (int)Math.Max(10, Math.Round(expectedTurnSec * 0.22))));
             if (hasRead || !isDone)
             {
-                stages.Add(MakeAutoStage("2. 上下文检索与代码分析", "调研探索", (isDone || activeIdx > 1) ? "done" : (activeIdx == 1 ? "in_progress" : "pending"), 0L, coreMs, 0L, pluginMs, (int)Math.Max(10, Math.Round(expectedTurnSec * 0.20))));
+                stages.Add(MakeAutoStage("2. 上下文检索与规范分析", "调研探索", (isDone || activeIdx > 1) ? "done" : (activeIdx == 1 ? "in_progress" : "pending"), 0L, hasEdit ? Math.Min(coreMs, 400L) : coreMs, 0L, pluginMs, (int)Math.Max(6, Math.Round(expectedTurnSec * 0.14))));
             }
-            stages.Add(MakeAutoStage(hasRead || !isDone ? "3. 代码修改与命令验证" : "2. 代码修改与命令验证", hasEdit ? "编码实现" : "构建测试", isDone ? "done" : (activeIdx == 2 ? "in_progress" : "pending"), execLlmMs * 2 / 3, 0L, cmdMs, 0L, (int)Math.Max(15, Math.Round(expectedTurnSec * 0.35))));
-            stages.Add(MakeAutoStage(hasRead || !isDone ? "4. 结果校验与回复生成" : "3. 结果校验与回复生成", "通用执行", isDone ? "done" : "pending", isDone ? Math.Max(1000L, execLlmMs / 3) : 0L, 0L, 0L, 0L, (int)Math.Max(10, Math.Round(expectedTurnSec * 0.20))));
+            long editCoreMs = hasEdit ? Math.Max(0L, coreMs - Math.Min(coreMs, 400L)) : 0L;
+            stages.Add(MakeAutoStage(hasRead || !isDone ? "3. 方案实现与代码/产物生成" : "2. 方案实现与代码/产物生成", hasEdit ? "编码实现" : "构建测试", (isDone || activeIdx > 2) ? "done" : (activeIdx == 2 ? "in_progress" : "pending"), sExecLlm, editCoreMs, cmdMs, 0L, (int)Math.Max(16, Math.Round(expectedTurnSec * 0.46))));
+            stages.Add(MakeAutoStage(hasRead || !isDone ? "4. 结果校验与回复生成" : "3. 结果校验与回复生成", "通用执行", isDone ? "done" : (activeIdx == 3 ? "in_progress" : "pending"), sWrapLlm, 0L, 0L, 0L, (int)Math.Max(8, Math.Round(expectedTurnSec * 0.18))));
             return stages;
         }
 
         private static Dictionary<string, object> MakeAutoStage(string title, string catLabel, string status, long llmMs, long coreMs, long cmdMs, long pluginMs, int expectedSec)
         {
+            // Strict causal invariant: pending / skipped stages MUST NEVER show non-zero ghost durations!
+            if (status == "pending" || status == "skipped")
+            {
+                llmMs = 0L;
+                coreMs = 0L;
+                cmdMs = 0L;
+                pluginMs = 0L;
+            }
             long sumMs = llmMs + coreMs + cmdMs + pluginMs;
             string sub = status == "done" ? "已完成" : (status == "skipped" ? "无需执行" : (status == "in_progress" ? "当前任务阶段执行中" : "待执行"));
             return new Dictionary<string, object>
@@ -1779,12 +2005,26 @@ namespace AntigravityTaskEta
 
         private static string InferTrajectoryPhase(Dictionary<string, object> state)
         {
+            string arch = GetStr(state, "taskArchetype", "");
+            long edits = GetLong(state, "editsCount", 0L);
+            long workCalls = state.ContainsKey("workToolCount") ? GetLong(state, "workToolCount", 0L) : GetLong(state, "toolCallCount", 0L);
+            bool inLlm = GetLong(state, "currentToolStartMs", 0L) == 0L && GetLong(state, "currentInvocationStartMs", 0L) > 0L;
+
+            if (arch == "generative_visual")
+            {
+                if (edits > 0L) return "组件校验与内联渲染期";
+                if (workCalls > 0L || inLlm) return "交互组件与矢量代码生成期";
+            }
             var recent = state.ContainsKey("recentTools") ? state["recentTools"] as ArrayList : null;
             if (recent == null || recent.Count == 0) return "规划与推理期";
             string last = Convert.ToString(recent[recent.Count - 1]);
             if (last == "run_command" || last.Contains("test") || last.Contains("fea")) return "构建与验证期";
-            if (last == "write_file" || last == "edit_file") return "代码编写与修改期";
+            if (last == "write_file" || last == "edit_file") return inLlm ? "结果复核与回复生成期" : "代码编写与修改期";
             if (last.StartsWith("mcp_")) return "插件协同执行期";
+            if (inLlm && workCalls > 0L)
+            {
+                return arch == "inspect_audit" ? "深度分析与结论汇总期" : "方案构思与代码生成期";
+            }
             return "上下文探索与调研期";
         }
 

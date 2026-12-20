@@ -881,30 +881,76 @@ namespace AntigravityTaskEta
                 int oldRemMin = eta.ContainsKey("etaMinSec") ? Convert.ToInt32(eta["etaMinSec"]) : 15;
                 int oldRemMax = eta.ContainsKey("etaMaxSec") ? Convert.ToInt32(eta["etaMaxSec"]) : 25;
                 int oldRemPoint = eta.ContainsKey("etaPointSec") ? Convert.ToInt32(eta["etaPointSec"]) : ((oldRemMin + oldRemMax) / 2);
+                int savedTotalPoint = Math.Max(15, prevSnapElapsed + oldRemPoint);
 
+                bool hasExplicitSteps = false;
+                if (stageList != null && stageList.Count > 0)
+                {
+                    var s0 = stageList[0] as Dictionary<string, object>;
+                    if (s0 != null && (!s0.ContainsKey("isAutoStage") || !Convert.ToBoolean(s0["isAutoStage"])))
+                        hasExplicitSteps = true;
+                }
+                bool creationIntent = state.ContainsKey("hasCreationIntent") && state["hasCreationIntent"] != null && Convert.ToBoolean(state["hasCreationIntent"]);
+                long editsCnt = state.ContainsKey("editsCount") && state["editsCount"] != null ? Convert.ToInt64(state["editsCount"]) : 0L;
+                long heavyCnt = state.ContainsKey("heavyCallsCount") && state["heavyCallsCount"] != null ? Convert.ToInt64(state["heavyCallsCount"]) : 0L;
+                bool awaitingDeliverable = expTarget == 0L && !hasExplicitSteps && (
+                    (eta.ContainsKey("awaitingDeliverable") && eta["awaitingDeliverable"] != null && Convert.ToBoolean(eta["awaitingDeliverable"]))
+                    || (creationIntent && editsCnt == 0L && heavyCnt == 0L)
+                );
+
+                // Pareto / Lomax heavy-tail survival estimator for long unhooked LLM generation streams (e.g. 80-260s SVG/code streaming)
                 double diffRem = (double)oldRemPoint - (double)deltaElapsedSec;
-                double tauRem = Math.Max(1.0, oldRemPoint * 0.075);
+                double tauRem = Math.Max(1.5, oldRemPoint * 0.085);
                 double softRem = 0.5 * (diffRem + Math.Sqrt(diffRem * diffRem + 4.0 * tauRem * tauRem));
-                double tailRem = deltaElapsedSec > oldRemPoint ? (deltaElapsedSec - oldRemPoint) * 0.18 : 0.0;
-                int liveRemPoint = (int)Math.Max(1, Math.Round(softRem + tailRem));
+                double overrunStart = oldRemPoint * 0.68;
+                double tailSlope = expTarget > 0L ? 0.12 : 0.55;
+                double tailRem = deltaElapsedSec > overrunStart ? (deltaElapsedSec - overrunStart) * tailSlope : 0.0;
+                double rawLiveRem = softRem + tailRem;
+                if (awaitingDeliverable)
+                {
+                    double postWriteReserve = deltaElapsedSec > 25 ? (Math.Max(18.0, deltaElapsedSec * 0.42) + 20.0) : 22.0;
+                    if (postWriteReserve > rawLiveRem) rawLiveRem = postWriteReserve;
+                }
+                int liveRemPoint = (int)Math.Max(2, Math.Round(rawLiveRem));
 
-                int halfSpan = Math.Max(1, (oldRemMax - oldRemMin) / 2);
-                int liveRemMin = Math.Max(1, liveRemPoint - halfSpan);
-                int liveRemMax = Math.Max(liveRemMin + 2, liveRemPoint + halfSpan);
+                bool longStreamOverrun = expTarget == 0L && (deltaElapsedSec > 42 || liveElapsedSec > (int)(savedTotalPoint * 1.15));
+                int oldHalfSpan = Math.Max(2, (oldRemMax - oldRemMin) / 2);
+                int halfLow = longStreamOverrun ? Math.Max(oldHalfSpan, (int)Math.Round(liveRemPoint * 0.22)) : oldHalfSpan;
+                int halfHigh = longStreamOverrun ? Math.Max(oldHalfSpan + 5, (int)Math.Round(liveRemPoint * 0.35)) : oldHalfSpan;
+                int liveRemMin = Math.Max(1, liveRemPoint - halfLow);
+                int liveRemMax = Math.Max(liveRemMin + 2, liveRemPoint + halfHigh);
 
                 int liveTotalPoint = liveElapsedSec + liveRemPoint;
                 int prevPct = eta.ContainsKey("progressPercent") ? Convert.ToInt32(eta["progressPercent"]) : 2;
                 int livePct = liveTotalPoint > 0
                     ? (int)Math.Round((liveElapsedSec / (double)liveTotalPoint) * 100.0)
                     : prevPct;
-                livePct = Math.Max(2, Math.Min(96, livePct));
-                if (livePct < prevPct && prevPct < 96)
+
+                // Deliverable-gated progress cap: never jump to 91% before first file/artifact is written!
+                if (awaitingDeliverable && livePct > 56)
+                {
+                    livePct = Math.Min(68, 56 + (int)Math.Round(12.0 * (1.0 - Math.Exp(-(livePct - 56) / 22.0))));
+                }
+                else if (longStreamOverrun && !hasExplicitSteps && livePct > 82)
+                {
+                    livePct = Math.Min(88, 82 + (int)Math.Round(6.0 * (1.0 - Math.Exp(-(livePct - 82) / 14.0))));
+                }
+                int maxCap = awaitingDeliverable ? 68 : (longStreamOverrun && !hasExplicitSteps ? 88 : 96);
+                livePct = Math.Max(2, Math.Min(maxCap, livePct));
+                if (livePct < prevPct && prevPct < maxCap)
                 {
                     livePct = prevPct;
                 }
                 int filled = Math.Max(0, Math.Min(16, (int)Math.Round((livePct / 100.0) * 16)));
                 string liveBar = new string('\u2588', filled) + new string('\u2591', 16 - filled);
 
+                if (longStreamOverrun)
+                {
+                    eta["confidence"] = (deltaElapsedSec > 48 || liveElapsedSec > (int)(savedTotalPoint * 1.28)) ? "low" : "medium";
+                    eta["confidenceReason"] = deltaElapsedSec > 42 ? "长思考生成中" : "超时动态重估";
+                }
+
+                eta["heavyTailApplied"] = true;
                 eta["progressPercent"] = livePct;
                 eta["progressBar"] = liveBar;
                 eta["elapsedSec"] = liveElapsedSec;

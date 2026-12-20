@@ -761,9 +761,11 @@
       const srcLabelMap = {
         steps: "多步开发",
         explicit_target: "目标锚定",
+        short_qa: "轻量问答",
         qa_plan: "思考规划",
         inspect_audit: "检索分析",
         quick_make: "快速生成",
+        generative_visual: "交互绘图/UI",
         code_build: "构建执行",
         unstructured: "动态轨迹"
       };
@@ -787,8 +789,67 @@
       }).join("");
     }
 
+    function applyClientHeavyTailGuard(data) {
+      if (!data || !data.eta) return;
+      const eta = data.eta;
+      const status = data.status || "running";
+      if ((status !== "running" && status !== "retrying" && status !== "background_running") || eta.heavyTailApplied) {
+        return;
+      }
+      const expTarget = Number(eta.explicitTargetSec || data.explicitTargetSec || 0);
+      if (expTarget > 0) return;
+
+      const liveElap = Math.round(Number(data.activeElapsedMs || 0) / 1000);
+      const hookMs = Number(data.lastHookAtMs || data.updatedAtMs || 0);
+      const inFlightSec = hookMs > 0 ? Math.max(0, Math.round((Date.now() - hookMs) / 1000)) : 0;
+      const explicitSteps = Array.isArray(data.steps) && data.steps.length > 0 && !data.steps[0].isAutoStage;
+      const awaitingDeliv = !explicitSteps && (
+        Boolean(eta.awaitingDeliverable) ||
+        (Boolean(data.hasCreationIntent) && Number(data.editsCount || 0) === 0 && Number(data.heavyCallsCount || 0) === 0)
+      );
+
+      let remPt = Number(eta.etaPointSec || 10);
+      if (inFlightSec > 32) {
+        const heavyRem = Math.round(14 + Math.max(0, inFlightSec - 22) * 0.52);
+        if (heavyRem > remPt) remPt = heavyRem;
+      }
+      if (awaitingDeliv) {
+        const postWrite = inFlightSec > 25 ? Math.round(Math.max(18, inFlightSec * 0.42) + 20) : 22;
+        if (postWrite > remPt) remPt = postWrite;
+      }
+
+      const longOverrun = inFlightSec > 42;
+      let remMin = Number(eta.etaMinSec || Math.max(1, remPt - 4));
+      let remMax = Number(eta.etaMaxSec || (remPt + 5));
+      if (longOverrun || remPt > Number(eta.etaPointSec || 0)) {
+        const hLow = Math.max(4, Math.round(remPt * (longOverrun ? 0.22 : 0.12)));
+        const hHigh = Math.max(6, Math.round(remPt * (longOverrun ? 0.35 : 0.18)));
+        remMin = Math.max(1, remPt - hLow);
+        remMax = Math.max(remMin + 2, remPt + hHigh);
+      }
+
+      let pct = Math.round((liveElap / Math.max(1, liveElap + remPt)) * 100);
+      if (awaitingDeliv && pct > 56) {
+        pct = Math.min(68, 56 + Math.round(12 * (1 - Math.exp(-(pct - 56) / 22))));
+      } else if (longOverrun && !explicitSteps && pct > 82) {
+        pct = Math.min(88, 82 + Math.round(6 * (1 - Math.exp(-(pct - 82) / 14))));
+      }
+      eta.etaPointSec = remPt;
+      eta.etaMinSec = remMin;
+      eta.etaMaxSec = remMax;
+      eta.totalPointSec = liveElap + remPt;
+      eta.totalMinSec = liveElap + remMin;
+      eta.totalMaxSec = liveElap + remMax;
+      eta.progressPercent = Math.max(2, Math.min(awaitingDeliv ? 68 : 95, pct));
+      if (longOverrun) {
+        eta.confidence = inFlightSec > 48 ? "low" : "medium";
+        eta.confidenceReason = "长思考生成中";
+      }
+    }
+
     function renderState(data) {
       if (!data || typeof data !== "object") return;
+      applyClientHeavyTailGuard(data);
       renderConcurrentTasks(data);
       renderAccuracyLedger(data);
       const eta = data.eta || {};
@@ -868,9 +929,10 @@
           : ("约 " + formatSec(remPoint) + " (" + formatSec(remMin) + "–" + formatSec(remMax) + ")"));
 
       const confMap = { high: "高", medium: "中", low: "低" };
+      const confNote = eta.confidenceReason ? (" (" + eta.confidenceReason + ")") : "";
       const vel = eta.velocityFactor ? (" · v=" + eta.velocityFactor + "x") : "";
       document.getElementById("confSub").textContent =
-        "置信度: " + (confMap[eta.confidence] || "中") + vel + " · " + (data.modelName || "auto");
+        "置信度: " + (confMap[eta.confidence] || "中") + confNote + vel + " · " + (data.modelName || "auto");
 
       const mlBar = document.getElementById("mlFactorBar");
       if (mlBar) {
@@ -908,11 +970,16 @@
       if (stagesToRender.length > 0) {
         stepsList.innerHTML = stagesToRender.map((s) => {
           const icon = s.status === "done" ? "✅" : s.status === "in_progress" ? "🔄" : s.status === "skipped" ? "⏭️" : s.status === "failed" ? "❌" : "⬜";
-          const llmS = Math.round(Number(s.llmMs || 0) / 1000);
-          const coreS = Math.round(Number(s.coreToolMs || 0) / 1000);
-          const cmdS = Math.round(Number(s.cmdMs || 0) / 1000);
-          const plgS = Math.round(Number(s.pluginMs || 0) / 1000);
-          const trackedTotal = Number(s.llmMs || 0) + Number(s.coreToolMs || 0) + Number(s.cmdMs || 0) + Number(s.pluginMs || 0);
+          const isPendingOrSkip = (s.status === "pending" || s.status === "skipped");
+          const rawLlmMs = isPendingOrSkip ? 0 : Number(s.llmMs || 0);
+          const rawCoreMs = isPendingOrSkip ? 0 : Number(s.coreToolMs || 0);
+          const rawCmdMs = isPendingOrSkip ? 0 : Number(s.cmdMs || 0);
+          const rawPlgMs = isPendingOrSkip ? 0 : Number(s.pluginMs || 0);
+          const llmS = Math.round(rawLlmMs / 1000);
+          const coreS = Math.round(rawCoreMs / 1000);
+          const cmdS = Math.round(rawCmdMs / 1000);
+          const plgS = Math.round(rawPlgMs / 1000);
+          const trackedTotal = rawLlmMs + rawCoreMs + rawCmdMs + rawPlgMs;
           const expS = Number(s.expectedSec || 20);
           const dur = s.status === "done"
             ? ("实测 " + formatSec(Math.max(Number(s.durationMs || 0), trackedTotal) / 1000))
@@ -928,10 +995,10 @@
           let barHtml = "";
           if (trackedTotal > 0) {
             const parts = [
-              { v: Number(s.llmMs || 0), c: "#38bdf8", l: "LLM" },
-              { v: Number(s.coreToolMs || 0), c: "#34d399", l: "文件" },
-              { v: Number(s.cmdMs || 0), c: "#fbbf24", l: "命令" },
-              { v: Number(s.pluginMs || 0), c: "#a78bfa", l: "插件" }
+              { v: rawLlmMs, c: "#38bdf8", l: "LLM" },
+              { v: rawCoreMs, c: "#34d399", l: "文件" },
+              { v: rawCmdMs, c: "#fbbf24", l: "命令" },
+              { v: rawPlgMs, c: "#a78bfa", l: "插件" }
             ].filter(p => p.v > 0);
             barHtml = `<div class="mini-bar">${parts.map(p => `<div style="width:${Math.max(4, (p.v / trackedTotal) * 100)}%;background:${p.c}" title="${p.l}"></div>`).join("")}</div>`;
           }

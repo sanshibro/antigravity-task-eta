@@ -81,7 +81,7 @@ namespace AntigravityTaskEta
             "基础截距", "EWMA历史基线锚点", "Prompt指令复杂度", "图片/文件多模态附件",
             "长会话上下文深度", "本会话前序耗时惯性", "模型推理档位",
             "短指令确认执行", "纯问答解释降权", "文档/题库轻量领域",
-            "代码实现与重构", "编译与自动化验证", "重负载插件/多轮并发", "多子项复合指令"
+            "代码实现与重构", "编译与自动化验证", "复杂图形/仿真/多轮重负载", "多子项复合指令"
         };
 
         // Prior w0 centered cleanly on 1.0 * ln(1 + T_ewma_anchor) + sensible zero-mean feature adjustments
@@ -231,17 +231,30 @@ namespace AntigravityTaskEta
                 : 0.0;
             x[6] = EncodeModelTier(modelName);
 
-            bool hasMutationVerb = ContainsAny(low, "修改", "修复", "实现", "开发", "编写", "重构", "升级", "编译", "构建", "压测", "实测", "推送", "部署", "安装", "装到", "创建", "生成", "做起来", "implement", "fix", "build", "deploy");
+            bool isMechFastPart = ContainsAny(low, "小垫片", "垫片", "螺栓", "螺母", "外径", "内径", "倒角", "公差") && ContainsAny(low, "mm", "step", "stl", "尽快", "快速", "简单");
+            bool isCreativeVisual = !isMechFastPart && (
+                ContainsAny(low, "画一个", "画一只", "画一幅", "画个", "绘制", "插画", "动画", "交互式", "看板", "仪表盘", "小游戏", "可视化组件", "generative_ui", "canvas")
+                || (ContainsAny(low, "画", "设计", "制作", "做一个", "做个", "写一个") && ContainsAny(low, "svg", "网页", "界面", "页面", "前端", "海报", "图标", "自行车", "人物", "动物", "场景"))
+            );
+
+            bool hasMutationVerb = isCreativeVisual || ContainsAny(low,
+                "修改", "修复", "实现", "开发", "编写", "重构", "升级", "编译", "构建", "压测", "实测",
+                "推送", "部署", "安装", "装到", "创建", "生成", "做起来", "画", "绘", "设计", "制作",
+                "做个", "做一个", "写个", "写一个", "分析一下问题", "好好分析",
+                "implement", "fix", "build", "deploy", "draw", "render", "design", "create");
             bool isConfirm = clean.Length <= 22 && !ContainsAny(low, "?", "？", "吗", "呢") && ContainsAny(low, "开始", "继续", "做起来", "执行", "开干", "搞起来", "go ahead", "proceed", "start");
-            bool isDoc = (ContainsAny(low, "语法", "教案", "试卷", "题库", "练习", "专题", "小测", "单词", "pdf", "docx", "ppt", "简历", "翻译", "自我鉴定", "速查", "文档", "指南", "手册", "readme", "cheatsheet")
-                          || ContainsAny(low, "尽快", "快速", "简单", "小垫片", "画一个", "画个"))
+            bool isDoc = !isCreativeVisual
+                         && (ContainsAny(low, "语法", "教案", "试卷", "题库", "练习", "专题", "小测", "单词", "pdf", "docx", "ppt", "简历", "翻译", "自我鉴定", "速查", "文档", "指南", "手册", "readme", "cheatsheet")
+                             || ContainsAny(low, "尽快", "快速", "简单")
+                             || isMechFastPart)
                          && !ContainsAny(low, "编译", "构建", "压测", "重构", "热更新", "推送", "c#", "csc");
+            // True Q&A requires an explicit interrogative marker (never assume short imperative commands <=28 chars are Q&A!)
             bool isPureQa = !hasMutationVerb && !isConfirm && !hasAtt
-                            && (ContainsAny(low, "?", "？", "吗", "是什么", "是啥", "为什么", "咋样", "总结一下", "接下来我们要做什么", "还要进行") || clean.Length <= 28);
+                            && ContainsAny(low, "?", "？", "吗", "呢", "是什么", "是啥", "为什么", "为啥", "咋样", "怎么样", "总结一下", "接下来我们要做什么", "还要进行", "区别", "怎么看");
             bool hasHardCodeVerb = ContainsAny(low, "代码", "修改", "修复", "重构", "升级", "编译", "前端", "服务端", "bug", "implement", "refactor", "fix");
-            bool isCode = hasHardCodeVerb || (!isDoc && ContainsAny(low, "插件", "开发", "实现", "脚本"));
+            bool isCode = hasHardCodeVerb || isCreativeVisual || (!isDoc && ContainsAny(low, "插件", "开发", "实现", "脚本"));
             bool isVerify = ContainsAny(low, "编译", "构建", "测试", "压测", "实测", "校准", "回测", "训练", "验证", "build", "compile", "test", "benchmark");
-            bool isHeavy = ContainsAny(low, "cad", "fea", "仿真", "建模", "浏览器", "子代理", "并发", "多轮", "长时间", "监督学习");
+            bool isHeavy = isCreativeVisual || ContainsAny(low, "cad", "fea", "仿真", "建模", "浏览器", "子代理", "并发", "多轮", "长时间", "监督学习");
 
             x[7] = isConfirm ? 1.0 : 0.0;
             x[8] = isPureQa ? 1.0 : 0.0;
@@ -557,6 +570,14 @@ namespace AntigravityTaskEta
                 }
             }
 
+            // Domain-monotonicity projection on prompt features so noisy historical subagent labels never invert physical attribution signs
+            if (dim == Dim && wPrior == DefaultPromptPriorW)
+            {
+                wOut[8] = Math.Min(-0.04, wOut[8]);  // pure_qa_question <= -0.04
+                wOut[9] = Math.Min(-0.02, wOut[9]);  // doc_content_domain <= -0.02
+                wOut[10] = Math.Max(0.02, wOut[10]); // code_edit_intent >= +0.02
+                wOut[12] = Math.Max(0.06, wOut[12]); // heavy_plugin_intent >= +0.06
+            }
             for (int i = 0; i < dim; i++) wOut[i] = Math.Round(wOut[i], 5);
         }
 

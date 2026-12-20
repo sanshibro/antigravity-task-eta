@@ -78,3 +78,19 @@ powershell -ExecutionPolicy Bypass -File .\scripts\realtime-curve-benchmark.ps1
 powershell -ExecutionPolicy Bypass -File .\scripts\train-supervised-model.ps1
 powershell -ExecutionPolicy Bypass -File .\scripts\test-supervised-live.ps1
 ```
+
+
+---
+
+## 5. `v0.5.0` 重度单次长思考生成（Generative UI / 复杂 SVG 绘图）专项重构与实测
+
+在真实用户测试 `"帮我画一个鹈鹕骑自行车"`（`#182ad355`，单回合输出 31,398 Token 交互式 SVG，真实总耗时 **`302s`**）时，暴露了单回合超长无 Hook 思考流下的“卡 91% 假剩 9 秒”、`SKILL.md` 反向降级与 `pending` 阶段幽灵耗时问题。`v0.5.0` 完成了四项架构级修复并通过了全轨迹回归脚本 `scripts/test-heavy-tail-generative.ps1` 与真实水獭划独木舟 SVG 生成任务（`#d7074a`）实测：
+
+| 关键时刻 / 校验维度 | 修复前 (`v0.4.3` 截图表现) | 修复后 (`v0.5.0` 实测表现) |
+| :--- | :--- | :--- |
+| **`t=0s` 起步识别与特征归因** | 误判 `纯问答解释降权 (-7%)`，初始基线 `48s–59s` | 精准识别 `generative_visual`，归因 `代码实现与重构 (+9%) · 复杂图形/重负载 (+7%)`，基线 `128s–159s` |
+| **`t=10s` 读取 `generative_ui/SKILL.md`** | 被 `read_file` 反向降级为 `inspect_audit (41s)`，待执行第 3 步出现 `LLM 5s` 幽灵耗时 | `SKILL.md` 嗅探锁定 `交互组件与矢量代码生成期`，第 1 步 `done`、第 2 步 `in_progress`、第 3 步 `pending (0s)` |
+| **`t=92s`（单次连续思考 82s 截图点）** | **假进度 `91%`、只剩 `9s (6s–12s)`、置信度：`高`**，82s 思考误记入“上下文读取” | **进度 `59%`（未落盘软封顶 `≤68%`）、剩余 `54s (39s–74s)`、置信度：`低`**，82s 思考准确归入第 2 步代码生成 |
+| **`t=230s`（深度超时生成期）** | 死卡 `95%` 欺骗用户“还剩二十几秒” | 重尾帕累托生存估计自动上调剩余至 `112s (87s–151s)`，进度保持 `61% (≤68%)`，提示 `低 (长思考生成中)` |
+| **`t=274s`（`write_file` 落盘完成）** | 无法区分落盘前后方差变化 | 落盘封顶自动解锁至 **`92%`**，后验剩余方差坍缩至 `~22s`（实剩 `28s`，**收敛准确率 98.0%**） |
+| **全新真实任务复测 `#d7074a`（水獭划独木舟 SVG）** | — | 实测 `76s` 完成 109 行交互 SVG：三阶段分别精确记录 `9.6s` + `53.3s` + `12.6s`，全程 1Hz 进度 0 回退、0 幽灵耗时 |
