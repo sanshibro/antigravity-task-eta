@@ -879,8 +879,12 @@ namespace AntigravityTaskEta
                     UpdateBaselineIfHigherRank(state, baseStepMin, baseStepMax, 2, "steps");
                 }
 
-                int etaMin = (int)Math.Max(5, Math.Round(explicitTargetSec > 0 ? remMeanSec * 0.94 : remMeanSec * 0.85));
-                int etaMax = (int)Math.Max(etaMin + 5, Math.Round(remP80Sec));
+                int etaMin = (int)Math.Max(4, Math.Round(explicitTargetSec > 0 ? remMeanSec * 0.95 : Math.Max(remMeanSec - Math.Sqrt(remMeanSec) * 1.4, remMeanSec * 0.82)));
+                // Uncertainty band scales with sqrt(remMeanSec) rather than 1.85*remMeanSec so Total Max stays stable instead of shrinking -0.85s/sec!
+                double spreadSec = explicitTargetSec > 0
+                    ? Math.Max(10.0, remMeanSec * 0.14 + consecutiveErrors * 40.0)
+                    : Math.Max(12.0, Math.Sqrt(Math.Max(1.0, remMeanSec)) * 4.2 + remMeanSec * 0.18 + consecutiveErrors * 40.0);
+                int etaMax = (int)Math.Max(etaMin + 6, Math.Round(remMeanSec + spreadSec));
                 int totalMin = elapInt + etaMin;
                 int totalMax = elapInt + etaMax;
 
@@ -926,31 +930,46 @@ namespace AntigravityTaskEta
                 return;
             }
 
-            // Tier 2: Unstructured Trajectory Survival + Optional Explicit Target Anchor
+            // Tier 2: Unstructured Trajectory Survival (C1-Smooth Softplus Curve + Scope-Escalation Detection)
             string modelName = GetStr(state, "modelName", "auto");
-            double expectedTurnSec = explicitTargetSec > 0
-                ? (double)explicitTargetSec
-                : GetEwmaValue(ewma, "turn_total:" + modelName, 75.0);
+            double baseTurnSec = GetEwmaValue(ewma, "turn_total:" + modelName, 65.0);
             string inferredPhase = InferTrajectoryPhase(state);
 
-            double remSurvivalMean = elapsedSec < expectedTurnSec * 0.88
-                ? (expectedTurnSec - elapsedSec)
-                : Math.Max(12.0, elapsedSec * (explicitTargetSec > 0 ? 0.15 : 0.40));
-            double remSurvivalP80 = explicitTargetSec > 0
-                ? (remSurvivalMean * 1.15 + consecutiveErrors * 35.0)
-                : (remSurvivalMean * 1.9 + consecutiveErrors * 35.0);
+            // If an unstructured turn escalates from pure Q&A/reading into editing code or running commands, smoothly raise expected horizon
+            if (explicitTargetSec == 0 && (inferredPhase == "代码编写与修改期" || inferredPhase == "构建与验证期"))
+            {
+                baseTurnSec = Math.Max(baseTurnSec, 95.0);
+            }
+
+            double expectedTurnSec = explicitTargetSec > 0 ? (double)explicitTargetSec : baseTurnSec;
+
+            // Smooth softplus conditional remaining time: R(t) = ((M - t) + sqrt((M - t)^2 + 4*tau^2)) / 2 + tail
+            // Avoids the hard cliff jump at t = 0.88*M and keeps (t + R(t)) nearly constant while t < M!
+            double diff = expectedTurnSec - elapsedSec;
+            double tau = explicitTargetSec > 0 ? Math.Max(8.0, expectedTurnSec * 0.04) : Math.Max(10.0, expectedTurnSec * 0.20);
+            double softRem = 0.5 * (diff + Math.Sqrt(diff * diff + 4.0 * tau * tau));
+            double overrunTail = elapsedSec > expectedTurnSec
+                ? (elapsedSec - expectedTurnSec) * (explicitTargetSec > 0 ? 0.10 : 0.22)
+                : 0.0;
+            double remSurvivalMean = Math.Max(5.0, softRem + overrunTail + consecutiveErrors * 20.0);
+
+            double fbSpread = explicitTargetSec > 0
+                ? Math.Max(10.0, remSurvivalMean * 0.12 + consecutiveErrors * 35.0)
+                : Math.Max(14.0, Math.Sqrt(remSurvivalMean) * 4.0 + remSurvivalMean * 0.15 + consecutiveErrors * 35.0);
 
             if (explicitTargetSec > 0)
             {
-                UpdateBaselineIfHigherRank(state, (int)Math.Round(explicitTargetSec * 0.92), (int)Math.Round(explicitTargetSec * 1.12), 3, "explicit_target");
+                UpdateBaselineIfHigherRank(state, (int)Math.Round(explicitTargetSec * 0.94), (int)Math.Round(explicitTargetSec * 1.10), 3, "explicit_target");
             }
             else
             {
-                UpdateBaselineIfHigherRank(state, (int)Math.Max(15, Math.Round(expectedTurnSec * 0.8)), (int)Math.Max(30, Math.Round(expectedTurnSec * 1.85)), 1, "unstructured");
+                int initUnstructMin = (int)Math.Max(15, Math.Round(baseTurnSec * 0.85));
+                int initUnstructMax = (int)Math.Max(initUnstructMin + 15, Math.Round(baseTurnSec + Math.Sqrt(baseTurnSec) * 4.0 + baseTurnSec * 0.15));
+                UpdateBaselineIfHigherRank(state, initUnstructMin, initUnstructMax, 1, "unstructured");
             }
 
             int fallbackPct = (int)Math.Round((elapsedSec / Math.Max(1.0, elapsedSec + remSurvivalMean)) * 100.0);
-            fallbackPct = Math.Max(6, Math.Min(92, fallbackPct));
+            fallbackPct = Math.Max(6, Math.Min(94, fallbackPct));
             string fallbackConf = explicitTargetSec > 0 ? "medium" : "low";
 
             var ext = GetDict(state, "externalProgress");
@@ -962,8 +981,8 @@ namespace AntigravityTaskEta
                 fallbackConf = "medium";
             }
 
-            int fbMin = (int)Math.Max(5, Math.Round(explicitTargetSec > 0 ? remSurvivalMean * 0.94 : remSurvivalMean * 0.8));
-            int fbMax = (int)Math.Max(fbMin + 5, Math.Round(remSurvivalP80));
+            int fbMin = (int)Math.Max(4, Math.Round(explicitTargetSec > 0 ? remSurvivalMean * 0.95 : Math.Max(remSurvivalMean - Math.Sqrt(remSurvivalMean) * 1.2, remSurvivalMean * 0.84)));
+            int fbMax = (int)Math.Max(fbMin + 6, Math.Round(remSurvivalMean + fbSpread));
             int fbTotalMin = elapInt + fbMin;
             int fbTotalMax = elapInt + fbMax;
 
