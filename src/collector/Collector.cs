@@ -1208,6 +1208,9 @@ namespace AntigravityTaskEta
         private static string ClassifyStepCategory(string title)
         {
             string lower = (title ?? "").ToLowerInvariant();
+            string[] docKw = { "语法", "教案", "试卷", "题库", "练习", "专题", "文档", "文章", "排版", "简历", "翻译", "总结", "汇报", "pdf", "docx", "ppt", "markdown", "readme", "worksheet", "grammar" };
+            foreach (string k in docKw) if (lower.Contains(k)) return "content";
+
             string[] verifyKw = { "测试", "压测", "实测", "校准", "基准", "回归", "断言", "对比", "构建", "编译", "验证", "仿真", "求解", "检查", "巡检", "test", "stress", "benchmark", "calibrat", "build", "compile", "verify", "lint", "fea", "sim" };
             foreach (string k in verifyKw) if (lower.Contains(k)) return "verification";
 
@@ -1225,6 +1228,7 @@ namespace AntigravityTaskEta
 
         private static double GetRawCategoryFallback(string category)
         {
+            if (category == "content") return 22.0;
             if (category == "research") return 22.0;
             if (category == "coding") return 42.0;
             if (category == "verification") return 48.0;
@@ -1537,6 +1541,7 @@ namespace AntigravityTaskEta
 
         private static string TranslateCategory(string cat)
         {
+            if (cat == "content") return "文档生成";
             if (cat == "research") return "调研探索";
             if (cat == "coding") return "编码实现";
             if (cat == "verification") return "构建测试";

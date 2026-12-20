@@ -176,6 +176,8 @@ def should_start_new_mission(state: dict, new_input: str) -> bool:
 
 def classify_step_category(title: str) -> str:
     low = (title or "").lower()
+    if any(k in low for k in ("语法", "教案", "试卷", "题库", "练习", "专题", "文档", "文章", "排版", "简历", "翻译", "pdf", "docx", "ppt", "markdown", "readme", "worksheet", "grammar")):
+        return "content"
     if any(k in low for k in ("测试", "压测", "构建", "编译", "验证", "仿真", "求解", "检查", "巡检", "test", "stress", "build", "compile", "verify", "lint", "fea", "sim")):
         return "verification"
     if any(k in low for k in ("部署", "推送", "发布", "打包", "热更新", "deploy", "push", "publish", "release")):
@@ -188,11 +190,11 @@ def classify_step_category(title: str) -> str:
 
 
 def translate_category(cat: str) -> str:
-    return {"research": "调研探索", "coding": "编码实现", "verification": "构建测试", "deployment": "部署发布"}.get(cat, "通用执行")
+    return {"content": "文档生成", "research": "调研探索", "coding": "编码实现", "verification": "构建测试", "deployment": "部署发布"}.get(cat, "通用执行")
 
 
 def category_prior_mean(cat: str, ewma: dict) -> float:
-    defaults = {"research": 18.0, "coding": 35.0, "verification": 45.0, "deployment": 28.0, "default": 25.0}
+    defaults = {"content": 22.0, "research": 18.0, "coding": 35.0, "verification": 45.0, "deployment": 28.0, "default": 25.0}
     return float(ewma.get(f"cat:{cat}", defaults.get(cat, 25.0)))
 
 

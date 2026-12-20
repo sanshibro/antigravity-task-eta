@@ -462,7 +462,7 @@
   <div class="card card-mission">
     <div class="mission-header">
       <div class="mission-title-wrap">
-        <span class="tier-tag">全局总览</span>
+        <span id="viewingTag" class="tier-tag">全局总览</span>
         <span id="statusBadge" class="status-badge">
           <span class="status-dot"></span>
           <span id="statusLabel">整场任务运行中</span>
@@ -627,7 +627,7 @@
       const autoBtn = document.getElementById("autoFollowBtn");
       if (pinnedConvId) {
         autoBtn.className = "mini-btn";
-        autoBtn.textContent = "📌 已锁定 #" + pinnedConvId.slice(0, 6) + " (点此自动跟随)";
+        autoBtn.textContent = "👁️ 仅锁定查看 #" + pinnedConvId.slice(0, 6) + " (点此恢复自动跟随)";
       } else {
         autoBtn.className = "mini-btn active";
         autoBtn.textContent = "自动跟随活跃";
@@ -754,12 +754,18 @@
       fill.style.width = pct + "%";
       document.getElementById("pctBig").textContent = pct + "%";
 
+      const viewingTag = document.getElementById("viewingTag");
+      if (viewingTag) {
+        const shortCur = String(data.conversationId || "").slice(0, 6);
+        viewingTag.textContent = pinnedConvId ? ("正在查看 #" + shortCur) : "全局总览";
+      }
+
       const statusTextMap = {
         running: "整场任务执行中",
         background_running: "后台长任务 / 巡检运行中",
         paused_unfinished: "阶段已暂停 (计时已停)",
-        canceled: "⏹ 已手动停止 (计时已冻结)",
-        stopped_error: "⚠ 异常中断 (计时已冻结)",
+        canceled: "⏹ 该会话已在聊天框取消 (计时已停)",
+        stopped_error: "⚠ 该会话异常中断 (计时已停)",
         retrying: "错误修复重试修正中",
         completed: "整场任务已完成"
       };
