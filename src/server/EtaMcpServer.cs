@@ -122,7 +122,7 @@ namespace AntigravityTaskEta
                         "serverInfo", new Dictionary<string, object>
                         {
                             { "name", "antigravity-task-eta" },
-                            { "version", "0.1.0" }
+                            { "version", "0.3.0" }
                         }
                     }
                 };
@@ -286,7 +286,13 @@ namespace AntigravityTaskEta
                 {
                     string convId = toolArgs != null && toolArgs.ContainsKey("conversationId") ? Convert.ToString(toolArgs["conversationId"]) : "";
                     string clientUiVer = toolArgs != null && toolArgs.ContainsKey("clientUiVersion") ? Convert.ToString(toolArgs["clientUiVersion"]) : "";
-                    var state = LoadLatestOrSpecificState(dataDir, convId, serializer);
+
+                    int activeTaskCount;
+                    ArrayList concurrentTasks = BuildConcurrentTasksOverview(dataDir, serializer, out activeTaskCount);
+                    var state = LoadLatestOrSpecificState(dataDir, convId, concurrentTasks, serializer);
+                    state["_concurrentTasks"] = concurrentTasks;
+                    state["_activeTaskCount"] = activeTaskCount;
+                    state["_accuracyLedger"] = LoadAccuracyLedgerSummary(dataDir, serializer);
 
                     // Attach live UI file version & optional hot-reload HTML bundle so open tabs self-upgrade automatically!
                     string htmlPath = Path.Combine(pluginRoot, "src", "ui", "app.html");
@@ -310,8 +316,8 @@ namespace AntigravityTaskEta
                     int initMinSec = eta != null && eta.ContainsKey("initialTotalMinSec") ? Convert.ToInt32(eta["initialTotalMinSec"]) : totMinSec;
                     int initMaxSec = eta != null && eta.ContainsKey("initialTotalMaxSec") ? Convert.ToInt32(eta["initialTotalMaxSec"]) : totMaxSec;
                     string summary = string.Format(
-                        "Mission Progress: [{0}] {1}% | Total Est: ~{2}s-{3}s (Baseline: ~{4}s-{5}s) | Elapsed: {6}s | Remaining: ~{7}s-{8}s",
-                        bar, pct, totMinSec, totMaxSec, initMinSec, initMaxSec, elapSec, minSec, maxSec
+                        "Mission Progress: [{0}] {1}% | Active Tasks: {2} | Total Est: ~{3}s-{4}s (Baseline: ~{5}s-{6}s) | Elapsed: {7}s | Remaining: ~{8}s-{9}s",
+                        bar, pct, activeTaskCount, totMinSec, totMaxSec, initMinSec, initMaxSec, elapSec, minSec, maxSec
                     );
 
                     return new Dictionary<string, object>
@@ -363,9 +369,266 @@ namespace AntigravityTaskEta
             return "default";
         }
 
-        private static Dictionary<string, object> LoadLatestOrSpecificState(string dataDir, string requestedId, JavaScriptSerializer serializer)
+        private static bool IsActiveStatus(string status)
+        {
+            return status == "running" || status == "retrying" || status == "background_running";
+        }
+
+        private static string BuildTaskDisplayTitle(Dictionary<string, object> st, string cid)
+        {
+            string shortId = !string.IsNullOrEmpty(cid) && cid.Length > 6 ? cid.Substring(0, 6) : (cid ?? "task");
+            string prompt = st != null && st.ContainsKey("lastUserInput") && st["lastUserInput"] != null ? Convert.ToString(st["lastUserInput"]) : "";
+            prompt = prompt.Replace("<USER_REQUEST>", "").Replace("</USER_REQUEST>", "").Replace("\r", " ").Replace("\n", " ").Trim();
+            while (prompt.Contains("  ")) prompt = prompt.Replace("  ", " ");
+            if (!string.IsNullOrEmpty(prompt))
+            {
+                return prompt.Length > 24 ? (prompt.Substring(0, 24) + "…") : prompt;
+            }
+            if (st != null && st.ContainsKey("steps"))
+            {
+                var steps = st["steps"] as ArrayList;
+                if (steps != null && steps.Count > 0)
+                {
+                    var s0 = steps[0] as Dictionary<string, object>;
+                    if (s0 != null && s0.ContainsKey("title"))
+                    {
+                        bool isAuto = s0.ContainsKey("isAutoStage") && s0["isAutoStage"] != null && Convert.ToBoolean(s0["isAutoStage"]);
+                        if (!isAuto)
+                        {
+                            string t0 = Convert.ToString(s0["title"]).Trim();
+                            if (!string.IsNullOrEmpty(t0)) return t0.Length > 24 ? (t0.Substring(0, 24) + "…") : t0;
+                        }
+                    }
+                }
+            }
+            return "会话 #" + shortId;
+        }
+
+        private static ArrayList BuildConcurrentTasksOverview(string dataDir, JavaScriptSerializer serializer, out int activeCount)
+        {
+            activeCount = 0;
+            var result = new ArrayList();
+            string stateDir = Path.Combine(dataDir, "state");
+            if (!Directory.Exists(stateDir)) return result;
+
+            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            FileInfo[] files;
+            try
+            {
+                var di = new DirectoryInfo(stateDir);
+                files = di.GetFiles("*.json");
+            }
+            catch { return result; }
+
+            Array.Sort(files, (a, b) => b.LastWriteTimeUtc.CompareTo(a.LastWriteTimeUtc));
+
+            var activeItems = new List<Dictionary<string, object>>();
+            var recentDoneItems = new List<Dictionary<string, object>>();
+
+            int inspected = 0;
+            foreach (var fi in files)
+            {
+                if (fi.Name == "_latest.json" || fi.Name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase)) continue;
+                if (inspected >= 12) break;
+                inspected++;
+
+                try
+                {
+                    var st = serializer.Deserialize<Dictionary<string, object>>(File.ReadAllText(fi.FullName, Encoding.UTF8));
+                    if (st == null) continue;
+                    string cid = st.ContainsKey("conversationId") && st["conversationId"] != null
+                        ? Convert.ToString(st["conversationId"])
+                        : Path.GetFileNameWithoutExtension(fi.Name);
+                    long updatedAt = st.ContainsKey("updatedAtMs") && st["updatedAtMs"] != null ? Convert.ToInt64(st["updatedAtMs"]) : 0L;
+
+                    DetectExternalCancelOrIdle(st, cid, fi.FullName, serializer);
+                    string status = st.ContainsKey("status") && st["status"] != null ? Convert.ToString(st["status"]) : "completed";
+
+                    // Auto-expire zombie running states older than 4 hours without updates
+                    bool isActive = IsActiveStatus(status) && (updatedAt > 0L && (nowMs - updatedAt) <= 14400000L);
+                    if (isActive)
+                    {
+                        InterpolateInFlightWallClock(st);
+                    }
+
+                    var eta = st.ContainsKey("eta") ? st["eta"] as Dictionary<string, object> : null;
+                    int pct = eta != null && eta.ContainsKey("progressPercent") ? Convert.ToInt32(eta["progressPercent"]) : (status == "completed" ? 100 : 0);
+                    int elapSec = eta != null && eta.ContainsKey("elapsedSec") ? Convert.ToInt32(eta["elapsedSec"]) : (int)Math.Round(Convert.ToDouble(st.ContainsKey("activeElapsedMs") ? st["activeElapsedMs"] : 0) / 1000.0);
+                    int remPoint = eta != null && eta.ContainsKey("etaPointSec") ? Convert.ToInt32(eta["etaPointSec"]) : 0;
+                    int remMin = eta != null && eta.ContainsKey("etaMinSec") ? Convert.ToInt32(eta["etaMinSec"]) : 0;
+                    int remMax = eta != null && eta.ContainsKey("etaMaxSec") ? Convert.ToInt32(eta["etaMaxSec"]) : 0;
+                    int totPoint = eta != null && eta.ContainsKey("totalPointSec") ? Convert.ToInt32(eta["totalPointSec"]) : (elapSec + remPoint);
+                    string phaseLabel = eta != null && eta.ContainsKey("phaseLabel") ? Convert.ToString(eta["phaseLabel"]) : "";
+                    string modelName = st.ContainsKey("modelName") && st["modelName"] != null ? Convert.ToString(st["modelName"]) : "auto";
+                    string shortId = cid.Length > 6 ? cid.Substring(0, 6) : cid;
+
+                    var item = new Dictionary<string, object>
+                    {
+                        { "conversationId", cid },
+                        { "shortId", shortId },
+                        { "title", BuildTaskDisplayTitle(st, cid) },
+                        { "status", status },
+                        { "isActive", isActive },
+                        { "progressPercent", pct },
+                        { "elapsedSec", elapSec },
+                        { "etaPointSec", remPoint },
+                        { "etaMinSec", remMin },
+                        { "etaMaxSec", remMax },
+                        { "totalPointSec", totPoint },
+                        { "phaseLabel", phaseLabel },
+                        { "modelName", modelName },
+                        { "updatedAtMs", updatedAt }
+                    };
+
+                    if (isActive)
+                    {
+                        activeItems.Add(item);
+                    }
+                    else if (recentDoneItems.Count < 4 && updatedAt > 0L && (nowMs - updatedAt) <= 86400000L)
+                    {
+                        recentDoneItems.Add(item);
+                    }
+                }
+                catch { }
+            }
+
+            activeCount = activeItems.Count;
+            foreach (var a in activeItems) result.Add(a);
+            foreach (var r in recentDoneItems)
+            {
+                if (result.Count >= 8) break;
+                result.Add(r);
+            }
+            return result;
+        }
+
+        private static Dictionary<string, object> LoadAccuracyLedgerSummary(string dataDir, JavaScriptSerializer serializer)
+        {
+            int learnedBuckets = 0;
+            string ewmaPath = Path.Combine(dataDir, "history", "ewma.json");
+            if (File.Exists(ewmaPath))
+            {
+                try
+                {
+                    var ewma = serializer.Deserialize<Dictionary<string, object>>(File.ReadAllText(ewmaPath, Encoding.UTF8));
+                    if (ewma != null) learnedBuckets = ewma.Count;
+                }
+                catch { }
+            }
+
+            var recent = new ArrayList();
+            int totalSamples = 0;
+            double sumAcc = 0.0;
+            int accCount = 0;
+
+            string ledgerPath = Path.Combine(dataDir, "history", "accuracy_log.jsonl");
+            if (File.Exists(ledgerPath))
+            {
+                try
+                {
+                    string[] lines = File.ReadAllLines(ledgerPath, Encoding.UTF8);
+                    var validEntries = new List<Dictionary<string, object>>();
+                    for (int i = 0; i < lines.Length; i++)
+                    {
+                        if (string.IsNullOrWhiteSpace(lines[i])) continue;
+                        try
+                        {
+                            var row = serializer.Deserialize<Dictionary<string, object>>(lines[i]);
+                            if (row != null)
+                            {
+                                double actCheck = row.ContainsKey("actualTotalSec") && row["actualTotalSec"] != null ? Convert.ToDouble(row["actualTotalSec"]) : 0.0;
+                                if (actCheck >= 2.0) validEntries.Add(row);
+                            }
+                        }
+                        catch { }
+                    }
+
+                    totalSamples = validEntries.Count;
+                    int avgWindow = Math.Min(10, validEntries.Count);
+                    for (int i = validEntries.Count - 1; i >= validEntries.Count - avgWindow && i >= 0; i--)
+                    {
+                        var r = validEntries[i];
+                        double initM = r.ContainsKey("initialMidSec") && r["initialMidSec"] != null ? Convert.ToDouble(r["initialMidSec"]) : 0.0;
+                        double actS = r.ContainsKey("actualTotalSec") && r["actualTotalSec"] != null ? Convert.ToDouble(r["actualTotalSec"]) : 0.0;
+                        double acc = (initM > 0.0 && actS > 0.0)
+                            ? Math.Round((Math.Min(initM, actS) / Math.Max(initM, actS)) * 100.0, 1)
+                            : 85.0;
+                        sumAcc += acc;
+                        accCount++;
+                    }
+
+                    int take = Math.Min(6, validEntries.Count);
+                    for (int i = validEntries.Count - 1; i >= validEntries.Count - take && i >= 0; i--)
+                    {
+                        var r = validEntries[i];
+                        string cid = r.ContainsKey("conversationId") && r["conversationId"] != null ? Convert.ToString(r["conversationId"]) : "";
+                        string shortId = cid.Length > 6 ? cid.Substring(0, 6) : cid;
+                        string title = r.ContainsKey("taskTitle") && r["taskTitle"] != null ? Convert.ToString(r["taskTitle"]).Trim() : "";
+                        string bSrc = r.ContainsKey("baselineSource") && r["baselineSource"] != null ? Convert.ToString(r["baselineSource"]) : "unstructured";
+                        if (string.IsNullOrEmpty(title))
+                        {
+                            long tsRow = r.ContainsKey("timestampMs") && r["timestampMs"] != null ? Convert.ToInt64(r["timestampMs"]) : 0L;
+                            string timeTag = tsRow > 0L ? DateTimeOffset.FromUnixTimeMilliseconds(tsRow).ToLocalTime().ToString("HH:mm") : "";
+                            string srcLabel = bSrc == "steps" ? "多步开发任务" : (bSrc == "explicit_target" ? "目标锚定长任务" : (bSrc == "code_build" ? "代码构建任务" : "思考规划任务"));
+                            title = (!string.IsNullOrEmpty(timeTag) ? (timeTag + " · ") : "") + srcLabel;
+                        }
+                        double initM = r.ContainsKey("initialMidSec") && r["initialMidSec"] != null ? Convert.ToDouble(r["initialMidSec"]) : 0.0;
+                        double actS = r.ContainsKey("actualTotalSec") && r["actualTotalSec"] != null ? Convert.ToDouble(r["actualTotalSec"]) : 0.0;
+                        double acc = (initM > 0.0 && actS > 0.0)
+                            ? Math.Round((Math.Min(initM, actS) / Math.Max(initM, actS)) * 100.0, 1)
+                            : 85.0;
+
+                        recent.Add(new Dictionary<string, object>
+                        {
+                            { "timestampMs", r.ContainsKey("timestampMs") ? r["timestampMs"] : 0L },
+                            { "conversationId", cid },
+                            { "shortId", shortId },
+                            { "taskTitle", title },
+                            { "baselineSource", bSrc },
+                            { "initialMidSec", r.ContainsKey("initialMidSec") ? r["initialMidSec"] : 0 },
+                            { "initialTotalMinSec", r.ContainsKey("initialTotalMinSec") ? r["initialTotalMinSec"] : 0 },
+                            { "initialTotalMaxSec", r.ContainsKey("initialTotalMaxSec") ? r["initialTotalMaxSec"] : 0 },
+                            { "actualTotalSec", r.ContainsKey("actualTotalSec") ? r["actualTotalSec"] : 0 },
+                            { "accuracyPct", acc },
+                            { "withinRange", r.ContainsKey("withinBaselineRange") && r["withinBaselineRange"] != null && Convert.ToBoolean(r["withinBaselineRange"]) },
+                            { "modelName", r.ContainsKey("modelName") ? r["modelName"] : "auto" }
+                        });
+                    }
+                }
+                catch { }
+            }
+
+            return new Dictionary<string, object>
+            {
+                { "totalSamples", totalSamples },
+                { "learnedBuckets", learnedBuckets },
+                { "avgAccuracyPct", accCount > 0 ? Math.Round(sumAcc / accCount, 1) : 0.0 },
+                { "recent", recent }
+            };
+        }
+
+        private static Dictionary<string, object> LoadLatestOrSpecificState(string dataDir, string requestedId, ArrayList concurrentTasks, JavaScriptSerializer serializer)
         {
             string convId = ResolveActiveConversationId(dataDir, requestedId, serializer);
+            // If no explicit conversationId was requested and _latest points to an already-finished session while another session is actively running, prefer the active session!
+            if (string.IsNullOrWhiteSpace(requestedId) && concurrentTasks != null && concurrentTasks.Count > 0)
+            {
+                bool latestIsActive = false;
+                string firstActiveCid = "";
+                foreach (object item in concurrentTasks)
+                {
+                    var t = item as Dictionary<string, object>;
+                    if (t == null) continue;
+                    bool act = t.ContainsKey("isActive") && t["isActive"] != null && Convert.ToBoolean(t["isActive"]);
+                    string cid = t.ContainsKey("conversationId") ? Convert.ToString(t["conversationId"]) : "";
+                    if (act && string.IsNullOrEmpty(firstActiveCid)) firstActiveCid = cid;
+                    if (cid == convId && act) latestIsActive = true;
+                }
+                if (!latestIsActive && !string.IsNullOrEmpty(firstActiveCid))
+                {
+                    convId = firstActiveCid;
+                }
+            }
             string statePath = Path.Combine(dataDir, "state", convId + ".json");
             if (File.Exists(statePath))
             {
@@ -407,27 +670,22 @@ namespace AntigravityTaskEta
         private static void DetectExternalCancelOrIdle(Dictionary<string, object> state, string convId, string statePath, JavaScriptSerializer serializer)
         {
             // Secondary safety net: when user clicks Cancel mid-LLM-stream, Antigravity aborts without running Stop hooks,
-            // leaving state["status"] == "running", while updating conversation_summaries.db(-wal) to CASCADE_RUN_STATUS_IDLE!
+            // and immediately appends a step with "status":"CANCELED" as the last line of brain/<convId>/.system_generated/logs/transcript.jsonl!
             string status = state.ContainsKey("status") && state["status"] != null ? Convert.ToString(state["status"]) : "";
             if (status != "running" && status != "retrying") return;
 
             long updatedAt = state.ContainsKey("updatedAtMs") && state["updatedAtMs"] != null ? Convert.ToInt64(state["updatedAtMs"]) : 0L;
             long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            // Give a 3.5s grace window right after turn startup before checking summary DB
-            if (updatedAt <= 0L || (nowMs - updatedAt) < 3500L) return;
+            if (updatedAt <= 0L) return;
 
             try
             {
                 string customAgyDir = Environment.GetEnvironmentVariable("AGY_SUMMARY_DIR");
                 string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
                 string agyDir = !string.IsNullOrWhiteSpace(customAgyDir) ? customAgyDir : Path.Combine(userProfile, ".gemini", "antigravity");
-                string hostStatus = ReadLatestCascadeRunStatus(Path.Combine(agyDir, "conversation_summaries.db-wal"), convId);
-                if (string.IsNullOrEmpty(hostStatus))
-                {
-                    hostStatus = ReadLatestCascadeRunStatus(Path.Combine(agyDir, "conversation_summaries.db"), convId);
-                }
+                string transcriptPath = Path.Combine(agyDir, "brain", convId, ".system_generated", "logs", "transcript.jsonl");
 
-                if (hostStatus == "CASCADE_RUN_STATUS_IDLE" || hostStatus == "CASCADE_RUN_STATUS_CANCELED")
+                if (IsTranscriptLastStepCanceled(transcriptPath))
                 {
                     // Commit in-flight wall-clock up to abort detection and freeze forever!
                     long inFlightMs = Math.Max(0L, Math.Min(3600000L, nowMs - updatedAt));
@@ -441,7 +699,7 @@ namespace AntigravityTaskEta
                     state["backgroundActive"] = false;
                     state["currentInvocationStartMs"] = 0L;
                     state["currentToolStartMs"] = 0L;
-                    state["currentActivity"] = "已停止 (检测到会话已中断/结束)";
+                    state["currentActivity"] = "已停止 (检测到用户手动取消)";
 
                     var eta = state.ContainsKey("eta") ? state["eta"] as Dictionary<string, object> : null;
                     if (eta != null)
@@ -468,45 +726,30 @@ namespace AntigravityTaskEta
             catch { }
         }
 
-        private static string ReadLatestCascadeRunStatus(string dbFile, string convId)
+        private static bool IsTranscriptLastStepCanceled(string transcriptFile)
         {
-            if (string.IsNullOrEmpty(convId) || !File.Exists(dbFile)) return "";
+            if (string.IsNullOrEmpty(transcriptFile) || !File.Exists(transcriptFile)) return false;
             try
             {
-                using (var fs = new FileStream(dbFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                using (var fs = new FileStream(transcriptFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
                 {
                     long len = fs.Length;
-                    if (len <= 0L) return "";
-                    // Scan entire WAL (usually <2MB) or tail/body of main DB in chunks
-                    int readBytes = (int)Math.Min(len, 12L * 1024L * 1024L);
+                    if (len <= 0L) return false;
+                    int readBytes = (int)Math.Min(len, 65536L);
                     if (len > readBytes) fs.Seek(len - readBytes, SeekOrigin.Begin);
                     byte[] buf = new byte[readBytes];
                     int n = fs.Read(buf, 0, readBytes);
-                    string ascii = Encoding.ASCII.GetString(buf, 0, n);
-
-                    string lastStatus = "";
-                    int searchFrom = 0;
-                    while (true)
-                    {
-                        int idx = ascii.IndexOf(convId, searchFrom, StringComparison.Ordinal);
-                        if (idx < 0) break;
-                        int windowEnd = Math.Min(ascii.Length, idx + 1800);
-                        string window = ascii.Substring(idx, windowEnd - idx);
-                        int stIdx = window.IndexOf("CASCADE_RUN_STATUS_", StringComparison.Ordinal);
-                        if (stIdx >= 0)
-                        {
-                            int end = stIdx + "CASCADE_RUN_STATUS_".Length;
-                            while (end < window.Length && (char.IsUpper(window[end]) || window[end] == '_')) end++;
-                            lastStatus = window.Substring(stIdx, end - stIdx);
-                        }
-                        searchFrom = idx + convId.Length;
-                    }
-                    return lastStatus;
+                    string tail = Encoding.UTF8.GetString(buf, 0, n);
+                    string[] lines = tail.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+                    if (lines.Length == 0) return false;
+                    string lastLine = lines[lines.Length - 1];
+                    return lastLine.IndexOf("\"status\":\"CANCELED\"", StringComparison.Ordinal) >= 0
+                        || lastLine.IndexOf("\"status\": \"CANCELED\"", StringComparison.Ordinal) >= 0;
                 }
             }
             catch
             {
-                return "";
+                return false;
             }
         }
 

@@ -206,6 +206,8 @@ namespace AntigravityTaskEta
             }
             else if (hookEvent == "PreInvocation")
             {
+                string curSt = GetStr(state, "status", "running");
+                if (curSt != "retrying") state["status"] = "running";
                 state["invocationCount"] = GetLong(state, "invocationCount", 0L) + 1L;
                 state["currentInvocationStartMs"] = nowMs;
                 state["currentActivity"] = "LLM 思考与规划中";
@@ -232,6 +234,8 @@ namespace AntigravityTaskEta
             }
             else if (hookEvent == "PreToolUse")
             {
+                string curStTool = GetStr(state, "status", "running");
+                if (curStTool != "retrying") state["status"] = "running";
                 // Close LLM thinking window at the FIRST PreToolUse of this invocation so tool time is never double-counted into llmTotalMs!
                 long invStartMs = GetLong(state, "currentInvocationStartMs", 0L);
                 if (invStartMs > 0L)
@@ -1691,6 +1695,7 @@ namespace AntigravityTaskEta
         {
             try
             {
+                if (actualTotalSec < 3L) return;
                 long initMin = GetLong(state, "initialTotalMinSec", 0L);
                 long initMax = GetLong(state, "initialTotalMaxSec", 0L);
                 if (initMin <= 0L && initMax <= 0L) return;
@@ -1704,10 +1709,27 @@ namespace AntigravityTaskEta
                 string bandKey = bSrc == "steps" ? "err_band:steps" : "err_band:unstructured";
                 double clampedBand = Math.Max(0.07, Math.Min(0.20, relErr));
                 UpdateEwmaAnchored(ewma, bandKey, clampedBand, 0.12);
+
+                string rawPrompt = GetStr(state, "lastUserInput", "").Replace("\r", " ").Replace("\n", " ").Trim();
+                if (rawPrompt.Length > 28) rawPrompt = rawPrompt.Substring(0, 28) + "…";
+                if (string.IsNullOrEmpty(rawPrompt))
+                {
+                    var steps = state.ContainsKey("steps") ? state["steps"] as ArrayList : null;
+                    if (steps != null && steps.Count > 0)
+                    {
+                        var s0 = steps[0] as Dictionary<string, object>;
+                        if (s0 != null) rawPrompt = GetStr(s0, "title", "");
+                    }
+                }
+                double maxDur = Math.Max(1.0, Math.Max(initMid, (double)actualTotalSec));
+                double minDur = Math.Max(0.0, Math.Min(initMid, (double)actualTotalSec));
+                double accuracyPct = Math.Round((minDur / maxDur) * 100.0, 1);
+
                 var entry = new Dictionary<string, object>
                 {
                     { "timestampMs", nowMs },
                     { "conversationId", GetStr(state, "conversationId", "") },
+                    { "taskTitle", rawPrompt },
                     { "modelName", GetStr(state, "modelName", "") },
                     { "baselineSource", GetStr(state, "baselineSource", "") },
                     { "actualTotalSec", actualTotalSec },
@@ -1716,6 +1738,7 @@ namespace AntigravityTaskEta
                     { "initialMidSec", Math.Round(initMid, 1) },
                     { "withinBaselineRange", inRange },
                     { "midApePercent", apePct },
+                    { "accuracyPct", accuracyPct },
                     { "llmSec", Math.Round(GetLong(state, "llmTotalMs", 0L) / 1000.0, 1) },
                     { "toolSec", Math.Round(GetLong(state, "toolTotalMs", 0L) / 1000.0, 1) }
                 };

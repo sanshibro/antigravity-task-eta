@@ -104,8 +104,128 @@ def interpolate_in_flight(state: dict) -> dict:
     return state
 
 
-def load_state(data_dir: Path, requested: str) -> dict:
+def build_task_title(st: dict, cid: str) -> str:
+    short_id = cid[:6] if cid else "task"
+    prompt = " ".join(
+        str(st.get("lastUserInput", ""))
+        .replace("<USER_REQUEST>", "")
+        .replace("</USER_REQUEST>", "")
+        .split()
+    )
+    if prompt:
+        return (prompt[:24] + "…") if len(prompt) > 24 else prompt
+    steps = st.get("steps") or []
+    if steps and isinstance(steps[0], dict) and not steps[0].get("isAutoStage", False):
+        t0 = str(steps[0].get("title", "")).strip()
+        if t0:
+            return (t0[:24] + "…") if len(t0) > 24 else t0
+    return f"会话 #{short_id}"
+
+
+def build_concurrent_overview(data_dir: Path) -> tuple[list[dict], int]:
+    state_dir = data_dir / "state"
+    if not state_dir.exists():
+        return [], 0
+    now = int(time.time() * 1000)
+    files = sorted(
+        [f for f in state_dir.glob("*.json") if f.name != "_latest.json" and not f.name.endswith(".tmp")],
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )[:12]
+    active_items, done_items = [], []
+    for f in files:
+        try:
+            st = json.loads(f.read_text(encoding="utf-8"))
+            cid = str(st.get("conversationId") or f.stem)
+            status = str(st.get("status", "completed"))
+            updated_at = int(st.get("updatedAtMs", 0) or 0)
+            is_active = status in ("running", "retrying", "background_running") and (0 < (now - updated_at) <= 14_400_000)
+            if is_active:
+                st = interpolate_in_flight(st)
+            eta = st.get("eta") or {}
+            elap = int(eta.get("elapsedSec", round(int(st.get("activeElapsedMs", 0) or 0) / 1000.0)))
+            rem_pt = int(eta.get("etaPointSec", 0) or 0)
+            item = {
+                "conversationId": cid,
+                "shortId": cid[:6],
+                "title": build_task_title(st, cid),
+                "status": status,
+                "isActive": is_active,
+                "progressPercent": int(eta.get("progressPercent", 100 if status == "completed" else 0)),
+                "elapsedSec": elap,
+                "etaPointSec": rem_pt,
+                "etaMinSec": int(eta.get("etaMinSec", 0) or 0),
+                "etaMaxSec": int(eta.get("etaMaxSec", 0) or 0),
+                "totalPointSec": int(eta.get("totalPointSec", elap + rem_pt) or (elap + rem_pt)),
+                "phaseLabel": str(eta.get("phaseLabel", "")),
+                "modelName": str(st.get("modelName", "auto")),
+                "updatedAtMs": updated_at,
+            }
+            if is_active:
+                active_items.append(item)
+            elif len(done_items) < 4 and (0 < (now - updated_at) <= 86_400_000):
+                done_items.append(item)
+        except Exception:
+            continue
+    return (active_items + done_items)[:8], len(active_items)
+
+
+def load_accuracy_ledger(data_dir: Path) -> dict:
+    ewma_path = data_dir / "history" / "ewma.json"
+    learned = 0
+    if ewma_path.exists():
+        try:
+            learned = len(json.loads(ewma_path.read_text(encoding="utf-8")))
+        except Exception:
+            pass
+    ledger_path = data_dir / "history" / "accuracy_log.jsonl"
+    rows = []
+    if ledger_path.exists():
+        try:
+            for line in ledger_path.read_text(encoding="utf-8").splitlines():
+                if line.strip():
+                    rows.append(json.loads(line))
+        except Exception:
+            pass
+    total = len(rows)
+    window = rows[-10:]
+    def calc_ratio_acc(row: dict) -> float:
+        im = float(row.get("initialMidSec", 0) or 0)
+        ac = float(row.get("actualTotalSec", 0) or 0)
+        if im > 0 and ac > 0:
+            return round((min(im, ac) / max(im, ac)) * 100.0, 1)
+        return 85.0
+
+    accs = [calc_ratio_acc(r) for r in window]
+    avg_acc = round(sum(accs) / len(accs), 1) if accs else 0.0
+    recent = []
+    for r in reversed(rows[-6:]):
+        cid = str(r.get("conversationId", ""))
+        acc = calc_ratio_acc(r)
+        recent.append({
+            "timestampMs": r.get("timestampMs", 0),
+            "conversationId": cid,
+            "shortId": cid[:6],
+            "taskTitle": str(r.get("taskTitle") or f"任务 #{cid[:6]}"),
+            "baselineSource": str(r.get("baselineSource", "unstructured")),
+            "initialMidSec": r.get("initialMidSec", 0),
+            "initialTotalMinSec": r.get("initialTotalMinSec", 0),
+            "initialTotalMaxSec": r.get("initialTotalMaxSec", 0),
+            "actualTotalSec": r.get("actualTotalSec", 0),
+            "accuracyPct": acc,
+            "withinRange": bool(r.get("withinBaselineRange", False)),
+            "modelName": str(r.get("modelName", "auto")),
+        })
+    return {"totalSamples": total, "learnedBuckets": learned, "avgAccuracyPct": avg_acc, "recent": recent}
+
+
+def load_state(data_dir: Path, requested: str, concurrent: list[dict]) -> dict:
     cid = resolve_conv_id(data_dir, requested)
+    if not requested and concurrent:
+        latest_active = any(t.get("conversationId") == cid and t.get("isActive") for t in concurrent)
+        first_active = next((str(t.get("conversationId")) for t in concurrent if t.get("isActive")), "")
+        if not latest_active and first_active:
+            cid = first_active
     p = data_dir / "state" / f"{cid}.json"
     if p.exists():
         try:
@@ -136,7 +256,7 @@ def handle_request(method: str, params: dict, plugin_root: Path, data_dir: Path)
         return {
             "protocolVersion": "2025-03-26",
             "capabilities": {"tools": {}, "resources": {}},
-            "serverInfo": {"name": "antigravity-task-eta", "version": "0.2.5"},
+            "serverInfo": {"name": "antigravity-task-eta", "version": "0.3.0"},
         }
     if method == "ping":
         return {}
@@ -179,8 +299,14 @@ def handle_request(method: str, params: dict, plugin_root: Path, data_dir: Path)
                 {
                     "name": "eta_get_live_state",
                     "title": "Get Live Task ETA State",
-                    "description": "Returns live task progress bar metrics, remaining time estimate, and plugin/tool latency breakdown.",
-                    "inputSchema": {"type": "object", "properties": {"conversationId": {"type": "string"}}},
+                    "description": "Returns live task progress bar metrics, remaining time estimate, concurrent running tasks, and plugin/tool latency breakdown.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "conversationId": {"type": "string"},
+                            "clientUiVersion": {"type": "string"},
+                        },
+                    },
                     "_meta": {"ui": {"visibility": ["model", "app"]}},
                 },
                 {
@@ -203,7 +329,11 @@ def handle_request(method: str, params: dict, plugin_root: Path, data_dir: Path)
         name = str((params or {}).get("name", ""))
         args = (params or {}).get("arguments") or {}
         if name in ("open_task_eta", "eta_get_live_state"):
-            st = load_state(data_dir, str(args.get("conversationId", "")))
+            concurrent, active_cnt = build_concurrent_overview(data_dir)
+            st = load_state(data_dir, str(args.get("conversationId", "")), concurrent)
+            st["_concurrentTasks"] = concurrent
+            st["_activeTaskCount"] = active_cnt
+            st["_accuracyLedger"] = load_accuracy_ledger(data_dir)
             html_path = plugin_root / "src" / "ui" / "app.html"
             if html_path.exists():
                 disk_ver = str(html_path.stat().st_mtime_ns)

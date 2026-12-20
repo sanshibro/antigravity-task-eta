@@ -669,10 +669,41 @@ def main() -> int:
                 state["launchedBackgroundJob"] = False
                 state["status"] = "completed"
                 state["currentActivity"] = "整场任务已完成"
+                actual_sec = max(1, round(int(state.get("activeElapsedMs", 1000)) / 1000.0))
                 if int(state.get("explicitTargetSec", 0)) == 0:
                     has_code = any(t in ("edit_file", "write_file", "run_command") for t in (state.get("recentTools") or []))
                     done_arch = "code_build" if (has_code or has_explicit_steps(state)) else ("inspect_audit" if int(state.get("toolCallCount", 0)) > 0 else "qa_plan")
-                    update_ewma(ewma, f"turn_{done_arch}:{model_name}", max(1.0, int(state.get("activeElapsedMs", 1000)) / 1000.0))
+                    update_ewma(ewma, f"turn_{done_arch}:{model_name}", float(actual_sec))
+                init_min = int(state.get("initialTotalMinSec", 0) or 0)
+                init_max = int(state.get("initialTotalMaxSec", 0) or 0)
+                if init_min > 0 or init_max > 0:
+                    init_mid = (init_min + init_max) / 2.0
+                    ape = round((abs(init_mid - actual_sec) / max(1.0, float(actual_sec))) * 100.0, 1)
+                    acc = round((min(init_mid, float(actual_sec)) / max(1.0, init_mid, float(actual_sec))) * 100.0, 1)
+                    raw_title = " ".join(str(state.get("lastUserInput", "")).split())
+                    if len(raw_title) > 28:
+                        raw_title = raw_title[:28] + "…"
+                    entry = {
+                        "timestampMs": ts,
+                        "conversationId": conv_id,
+                        "taskTitle": raw_title,
+                        "modelName": model_name,
+                        "baselineSource": str(state.get("baselineSource", "")),
+                        "actualTotalSec": actual_sec,
+                        "initialTotalMinSec": init_min,
+                        "initialTotalMaxSec": init_max,
+                        "initialMidSec": round(init_mid, 1),
+                        "withinBaselineRange": (init_min <= actual_sec <= init_max),
+                        "midApePercent": ape,
+                        "accuracyPct": acc,
+                        "llmSec": round(int(state.get("llmTotalMs", 0)) / 1000.0, 1),
+                        "toolSec": round(int(state.get("toolTotalMs", 0)) / 1000.0, 1),
+                    }
+                    try:
+                        with (hist_dir / "accuracy_log.jsonl").open("a", encoding="utf-8") as fp:
+                            fp.write(json.dumps(entry, ensure_ascii=False) + "\n")
+                    except Exception:
+                        pass
             recompute_eta(state, ewma, ts)
             out = {"decision": "stop"}
 

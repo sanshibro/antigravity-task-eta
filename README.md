@@ -5,29 +5,67 @@
 <h1 align="center">antigravity-task-eta</h1>
 
 <p align="center">
-  <strong>Google Antigravity 实时任务进度条与动态剩余时间（ETA）估算插件</strong><br/>
-  零 Token 对话流进度条 · 交互式 MCP App 侧边栏看板 · 跨插件无感协同与在线自校准
+  <strong>Google Antigravity 实时任务进度条、多任务并发监控与动态剩余时间（ETA）估算插件</strong><br/>
+  1Hz Softplus 平滑估算 · 多会话并发实时看板 · 零 Token 对话流进度条 · 历史准确率自学习账本
+</p>
+
+<p align="center">
+  <a href="./README.md"><strong>🇨🇳 简体中文</strong></a> ·
+  <a href="./README.en.md"><strong>🇺🇸 English</strong></a> ·
+  <a href="./reports/REALTIME_TEST_REPORT.md"><strong>📊 1Hz 物理墙钟实测报告 (v0.2.5 / v0.3.0)</strong></a>
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/version-0.3.0-38bdf8?style=flat-square" alt="Version 0.3.0" />
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-34d399?style=flat-square" alt="Platform" />
+  <img src="https://img.shields.io/badge/token%20overhead-0%20tokens-a78bfa?style=flat-square" alt="Zero Token" />
+  <img src="https://img.shields.io/badge/license-MIT-fbbf24?style=flat-square" alt="MIT License" />
 </p>
 
 ---
 
-## ✨ 核心特性
+## ✨ 核心特性（`v0.3.0`）
 
-1. **双形态进度条展现（Dual-Mode Progress Bars）**
-   - **对话内嵌零 Token 里程碑进度条**：基于 `PreInvocation` 生命周期钩子的 `metadata.user_markdown` 机制，仅在任务步骤跨越里程碑时向用户 UI 渲染单行进度条（`systemMessage: ""`，**0 Token 消耗、不干扰模型上下文、不抢占侧边栏**）：
-     > ⏳ **任务进度** `██████████░░░░░░` **62%** (3/4 · 执行编译与集成测试) · 已耗时 **1m 12s** · 预计剩余 **~45s – 1m 20s** *(置信度: 高)*
-   - **交互式 MCP App 实时进度条看板（SEP-1865）**：提供流光动态主进度条、$P_{50} \sim P_{80}$ 剩余时间区间胶囊、分步瀑布流进度列表，以及**跨插件与工具耗时堆叠热力条**。
+### 1. 多任务并发实时监控与零闪烁切换（Multi-Task Concurrent Monitor）
+- **并行进度同屏可见**：同时开启多个对话窗口或后台子代理任务时，侧边栏顶部自动展开 **⚡ 多任务并发监控** 卡片，以 **1Hz（每秒）** 同步刷新所有并行任务的迷你进度条、已用时间与预计剩余耗时。
+- **黏性防闪烁跟随 + 一键锁定切换**：内置 `stickyActiveConvId` 黏性活跃焦点与手动点击锁定（`📌 已锁定`），彻底解决多任务交替触发 Hook 导致单面板来回闪烁跳变的问题；当某个任务率先完成时，自动无缝切换至仍在运行中的并发任务。
 
-2. **三层渐进式 ETA 估算引擎（3-Tier Progressive Estimation）**
-   - **Tier 1（结构化步骤加权预测）**：自动拦截 `update_steps`，按步骤语义（`调研` / `编码` / `构建测试` / `部署发布`）匹配不同先验耗时，并结合当前会话速度系数 $v_{\text{session}}$ 与报错重试惩罚动态修正。
-   - **Tier 2（无步骤清单时的轨迹生存分析）**：当短任务或自由探索未声明 `update_steps` 时，基于最近工具调用状态机与同模型历史轮次分布进行条件剩余时间估算。
-   - **Tier 3（EWMA 在线自学习与外部子进度桥接）**：每次工具或插件调用完成后通过指数加权移动平均（$\alpha = 0.3$）持续校准本机真实耗时，越用越准；并自动剔除 $>120\text{s}$ 的人工权限确认等待间隔。
+### 2. 四层交互式 MCP App 侧边栏 + 零 Token 对话内联进度条
+- **第一层 · 多任务并发监控栏**：并行任务实时列表与一键会话切换。
+- **第二层 · 整场任务全局总览**：流光动态主进度条 + 三栏核心指标（`整场预计总耗时` 紧凑 `±5%~9%` 区间 vs 初始基线、`整场累计已耗时` 前后台拆解、`整场预计总剩余` 与置信度/速度系数）。
+- **第三层 · 各阶段局部耗时与子阶段拆解**：显示每一步内的 `LLM 推理 / 文件工具 / 终端命令 / 插件协同` 彩色耗时占比条与重试次数。
+- **第四层 · 跨插件累计耗时热力条 + 🎯 历史预测准确率自学习账本**：可折叠展示近期已完成任务的 `初始预计 vs 实测总耗时`、对称比率准确率 $\frac{\min(\hat{T}, T)}{\max(\hat{T}, T)} \times 100\%$ 以及本机已自学习的 EWMA 基线数量。
+- **对话内嵌零 Token 里程碑进度条**：基于 `PreInvocation` 的 `metadata.user_markdown` 机制，在阶段切换时向聊天流注入单行进度概览（`systemMessage: ""`，**0 Token 消耗、不污染模型上下文**）。
 
-3. **与主流 Antigravity 插件无缝对接（Zero-Conflict Interoperability）**
-   - **纯旁路零侵入 Hook**：绝不改写 `PreToolUse.overwrite` 或 `PostToolUse.overwriteResult`，与安全审计、云部署拦截、CAD 规则等插件 `hooks.json` 顺序链式共存。
-   - **自动识别 `<plugin>_<server>_<tool>` 命名空间**：内置主流插件（GemCAD、Netlify、Vercel、Cloudflare、Supabase、Chrome DevTools、Context7、Linear、Notion、Obsidian、Harness 等）的基准耗时画像，并对任意新装插件自动按前缀分桶学习。
-   - **侧边栏友好礼让（`aux_pane` Coexistence）**：默认不强行弹窗抢占侧边栏，避免顶掉 GemCAD `CAD Viewport`、浏览器预览或文件对比视图；用户可随时从侧边栏 `+` 菜单或左侧全局栏按需固定打开。
-   - **开放子进度上报协议**：提供 `eta_report_progress` 工具与 `${PLUGIN_DATA}/external_progress/<conversationId>.json` 文件协议，供第三方插件或长耗时构建脚本推送 `0% ~ 100%` 精确子进度。
+### 3. 1Hz Softplus 连续估算引擎与三原型分离
+- **三类任务原型独立基线（3-Archetype Separation）**：自动识别无显式步骤清单的任务类型并隔离 EWMA 历史桶，杜绝重度编码长任务污染轻量问答：
+  - `qa_plan`（纯内部思考与方案规划）：自动生成 **2 阶段（`2/2`）** 紧凑预期；
+  - `inspect_audit`（只读代码检索与分析）：自动生成 **3 阶段（`3/3`）**；
+  - `code_build`（代码编辑、编译测试与部署）或显式 `update_steps`：按步骤语义类别（`research` / `coding` / `verification` / `deployment`）与会话速度系数 $v_{\text{session}}$ 动态加权。
+- **连续可导 Softplus 剩余时间曲线 & 单调棘轮保护**：
+  $$\hat{R}(t) = \frac{(M - t) + \sqrt{(M - t)^2 + 4\tau^2}}{2} + \text{overrun\_tail}(t)$$
+  消除传统分段估算在 $t = M$ 临界点的“剩余时间突跳”，并在编译报错重试期间平滑驻留进度百分比（显示黄色 `⚠️ 错误修复重试修正中` 并扩容剩余余量，绝不出现进度条大幅倒退）。
+- **显式长任务目标时长识别**：自动从用户提示词（如 `“压测一个小时”`、`“跑30分钟”`）、`run_command`（`NotificationTimeoutSeconds` / `-DurationMinutes`）及 `schedule` Cron 参数中提取目标总时长锚定基线。
+- **双路径手动停止即时零漂移冻结**：同时覆盖 `Stop` 钩子 `USER_CANCELED`（免疫空闲 `browser` 子代理导致的 `fullyIdle: false` 假后台状态）与 LLM 流式思考中途强停（非阻塞检测 `transcript.jsonl` 末尾 `"status":"CANCELED"`），1 秒内立即冻结计时器。
+- **UI 无感自动热更新**：内置 `_uiVersion` / `_hotReloadHtml` 检测，升级插件代码后已打开的侧边栏面板 1 秒内自动原地热刷新。
+
+---
+
+## 📊 实测准确率与基准验证
+
+完整测试方案与逐秒采样轨迹详见：
+- [1Hz 物理墙钟实测与曲线校准报告 (`reports/REALTIME_TEST_REPORT.md`)](reports/REALTIME_TEST_REPORT.md)
+- [50 分钟跨轮真实会话计时审计 (`reports/real-conversation-calibration.md`)](reports/real-conversation-calibration.md)
+- [1 小时 22,202 事件高并发浸泡压测报告 (`reports/stress-test-latest.md`)](reports/stress-test-latest.md)
+
+| 实测场景 | 核心指标 | 校准前 | `v0.2.5 / v0.3.0` 实测 | 结果 |
+| :--- | :--- | :---: | :---: | :---: |
+| **16s 纯内部思考规划**（0 中间钩子，1Hz 采样） | 显示进度 vs 物理 $t/T$ 对角线 `RMSE` | `39.76%` | **`1.88%`** | ✅ 极优 |
+| **16s 纯内部思考规划** | 中点预计总耗时 vs 真实 `16.2s` | `58s` (`258%` 误差) | **`16s` (`15s–17s`，误差 `1.2%`)** | ✅ 极优 |
+| **26s 四步开发 + 步骤超时 + 编译报错重试** | 显示进度 vs 物理 $t/T$ 对角线 `RMSE` | `20.56%` | **`4.04%`** | ✅ 优秀 |
+| **26s 四步开发 + 编译报错重试** | 报错期间进度百分比倒退次数 | `1 次` (`60%→36%`) | **`0 次` (`65%→66%→67%→79%`)** | ✅ 零倒退 |
+| **手动点击红色停止按钮**（`Stop` 钩子 + 流中断双路径） | 停止后连续 4 秒监控计时器漂移 | `+4s`（持续跳秒） | **`0s`（立即冻结为 `canceled`）** | ✅ 零漂移 |
+| **3 会话并行运行测试** | 同屏实时推进 + 完成自动切活跃任务 | 仅单任务来回闪烁 | **`3/3` 同屏 1Hz 推进 + 零闪烁** | ✅ 通过 |
 
 ---
 
@@ -35,80 +73,65 @@
 
 ```mermaid
 flowchart LR
-  subgraph AGY["Antigravity Runtime"]
-    Loop["Agent Execution Loop"]
+  subgraph AGY["Antigravity Runtime (Multi-Session)"]
+    LoopA["Session A / Main Agent"]
+    LoopB["Session B / Parallel Task"]
     ChatUI["Chat Stream (Zero-Token user_markdown)"]
-    PaneUI["Side Pane / Inline MCP App (ui://task-eta/app.html)"]
+    PaneUI["Side Pane MCP App (ui://task-eta/app.html)"]
   end
 
-  subgraph Plugin["task-eta Plugin"]
-    Hooks["hooks.json<br/>(6 Lifecycle Events)"]
-    Collector["Native / Python Collector<br/>(<15ms non-blocking)"]
-    Store[("${PLUGIN_DATA}<br/>state/*.json + history/ewma.json")]
-    McpSrv["eta-mcp-server<br/>(Stdio JSON-RPC)"]
+  subgraph Plugin["task-eta v0.3.0"]
+    Hooks["hooks.json (6 Lifecycle Events)"]
+    Collector["Native C# / Python Collector"]
+    Store[("${PLUGIN_DATA}<br/>state/*.json + ewma.json + accuracy_log.jsonl")]
+    McpSrv["eta-mcp-server<br/>(1Hz Softplus Interpolation + Multi-Task Aggregator)"]
     Priors["profiles/plugin-priors.json"]
   end
 
-  subgraph Ecosystem["Other Installed Plugins"]
-    OtherMCP["GemCAD / Netlify / Supabase /<br/>Chrome DevTools / Context7 ..."]
-  end
-
-  Loop -->|"stdin protojson"| Hooks --> Collector
-  OtherMCP -.->|"mcp_<plugin>_* tool calls"| Loop
+  LoopA & LoopB -->|"stdin JSON"| Hooks --> Collector
   Priors --> Collector
   Collector -->|"atomic write"| Store
   Collector -->|"milestone user_markdown"| ChatUI
   Store --> McpSrv
-  McpSrv <-->|"SEP-1865 postMessage (2s poll)"| PaneUI
+  McpSrv <-->|"SEP-1865 postMessage (1s live poll + hot-reload)"| PaneUI
 ```
 
 ---
 
-## 🔍 GitHub 同类开源项目调研与对比
+## 🤝 主流 Antigravity 插件无缝对接
 
-在设计本插件前，我们调研了 GitHub 上 AI Coding Agent 进度条与耗时估算方向的代表性项目：
+详细对接规范请参阅 [docs/PLUGIN_ECOSYSTEM_INTEGRATION.md](docs/PLUGIN_ECOSYSTEM_INTEGRATION.md)：
 
-| 开源项目 / 规范 | 目标平台 | 核心机制 | 优势 | 局限性（本项目的改进点） |
-| :--- | :--- | :--- | :--- | :--- |
-| [`csinva/agent-progress`](https://github.com/csinva/agent-progress) | Claude Code | 长脚本运行超 1 分钟后调用一次 LLM 预估 ETA 并生成独立监控脚本刷新终端 statusline | 针对单条长脚本（训练/测试）有 `tqdm` 风格进度条且后续不烧 Token | 仅覆盖长耗时终端脚本，不感知多步 Agent 规划、跨插件工具调用与模型推理耗时 |
-| [`sirmalloc/ccstatusline`](https://github.com/sirmalloc/ccstatusline) / [`Owloops/claude-powerline`](https://github.com/Owloops/claude-powerline) | Claude Code CLI | 读取 CLI 状态管道渲染上下文窗口占用进度条、费用与 Git 分支 | 极轻量、终端视觉直观 | 展示的是 **Token / 预算进度条** 而非 **任务剩余时间（ETA）** |
-| **MCP `notifications/progress`** | 通用 MCP 客户端 | 工具执行时携带 `progressToken` 推送 `progress / total` | 单工具内部进度精确 | 只能反映单个 MCP 工具进度，无法衡量整场多轮 Agent 任务的剩余时间 |
-| **`antigravity-task-eta`（本项目）** | **Google Antigravity** | **全生命周期 Hooks + `update_steps` 语义加权 + 跨插件 EWMA 画像 + 双形态进度条 UI** | 覆盖“模型推理 + 内置工具 + 第三方插件 + 子进度桥接”全链路，0 Token 内联展示 + 交互式侧边栏 | 针对 Antigravity 插件规范深度定制 |
+- **纯旁路零侵入 Hook**：绝不篡改 `PreToolUse` / `PostToolUse` 参数或返回值，与 GemCAD、Netlify、Vercel、Cloudflare、Supabase、Chrome DevTools、Context7 等所有插件零冲突链式共存。
+- **侧边栏礼让（`aux_pane` Coexistence）**：不强制抢占侧边栏焦点，避免顶掉 `CAD Viewport` 或浏览器预览；可随时在右上角 `... -> Plugins > Task ETA` 或聊天框发送“打开 Task ETA 面板”呼出。
+- **开放外部子进度协议**：第三方长脚本或插件可调用 `eta_report_progress(percent, label)` 实时注入精确子步骤进度。
 
 ---
 
-## 🤝 主流 Antigravity 插件无缝对接矩阵
+## 🚀 快速安装与验证
 
-详细对接规范请参阅 [docs/PLUGIN_ECOSYSTEM_INTEGRATION.md](docs/PLUGIN_ECOSYSTEM_INTEGRATION.md)。
-
-| 插件生态类别 | 代表插件 | 对接与协同策略 |
-| :--- | :--- | :--- |
-| **工业 CAD / CAE 仿真** | **CAD & Simulation (GemCAD)**、Robotics Hardware Design | 识别 `mcp_cad_cad_*` 重负载求解器（FEA/CFD/SPICE/渲染）长耗时先验；礼让 `aux_pane` 绝不顶掉 `CAD Viewport` |
-| **云部署与 Serverless** | **Netlify**、**Vercel**、**Cloudflare**、**Railway**、**Google Cloud** | 区分元数据查询（秒级）与构建部署/远程 Agent Runner（分钟级）耗时分桶 |
-| **数据库与后端** | **Supabase**、PlanetScale | 单独追踪 Schema Migration 与分支创建耗时，失败报错自动触发重试修正因子 |
-| **浏览器与自动化测试** | **Chrome DevTools**、内置 `browser` Subagent | 追踪页面导航、性能录制与子代理异步周期 |
-| **文档检索与知识库** | **Context7**、**Obsidian**、**Notion**、**Linear** | 归入高频低延迟检索分桶，在耗时热力条中独立统计上下文获取占比 |
-| **CI/CD 与自动化流** | **Harness**、**Zapier**、**n8n** | 支持通过 `eta_report_progress` 实时回传流水线阶段百分比 |
-
----
-
-## 🚀 快速安装与使用
-
-### 方式一：通过 Antigravity CLI 一键安装
+### 方式一：Antigravity CLI 安装
 ```bash
 agy plugin install https://github.com/sanshibro/antigravity-task-eta
 ```
 
-### 方式二：本地开发挂载
-将本仓库克隆或软链接至全局插件目录 `~/.gemini/config/plugins/task-eta`（Windows 为 `%USERPROFILE%\.gemini\config\plugins\task-eta`）或项目级 `.agents/plugins/task-eta`：
+### 方式二：本地一键编译与全局安装（Windows PowerShell，零外部依赖）
+无需预先安装 Python 或 Node.js，脚本会自动调用 Windows 内置 `.NET Framework csc.exe` 编译原生二进制（Hook 耗时 `~60ms`）并安装至 `%USERPROFILE%\.gemini\config\plugins\task-eta`：
 
-- **Windows 零依赖自动编译**：首次触发时自动调用系统内置 `.NET Framework csc.exe` 编译原生 `bin\eta-collector.exe` 与 `bin\eta-mcp-server.exe`（无须预先安装 Python 或 Node.js，单次 Hook 执行 `<20ms`）。
-- **macOS / Linux**：自动使用系统 `python3` 运行零第三方依赖的 `src/collector/collector.py` 与 `src/server/eta_mcp_server.py`。
-
-### 手动编译与本地冒烟测试（Windows PowerShell）
 ```powershell
-.\scripts\build-windows.ps1
-.\scripts\test-smoke.ps1
+powershell -ExecutionPolicy Bypass -File .\scripts\install-global.ps1
+```
+
+### 运行完整自动化回归套件
+```powershell
+# 1. 基础冒烟测试
+powershell -ExecutionPolicy Bypass -File .\scripts\test-smoke.ps1
+
+# 2. 多任务并发推进与历史准确率账本验证
+powershell -ExecutionPolicy Bypass -File .\scripts\test-multitask-and-ledger.ps1
+
+# 3. 四大场景 1Hz 物理墙钟曲线实测 (~58s)
+powershell -ExecutionPolicy Bypass -File .\scripts\realtime-curve-benchmark.ps1
 ```
 
 ---
@@ -117,27 +140,39 @@ agy plugin install https://github.com/sanshibro/antigravity-task-eta
 
 ```text
 antigravity-task-eta/
-├── plugin.json                         # Antigravity 插件标准清单
-├── hooks.json                          # 6 大生命周期事件采集配置（位于插件根目录）
-├── mcp_config.json                     # 本地 Stdio MCP Server 与 MCP App 注册
-├── eta-collector / eta-collector.cmd   # 跨平台极速 Hook 启动器
-├── eta-mcp-server / eta-mcp-server.cmd # 跨平台 MCP Server 启动器
-├── assets/logo.svg                     # 适配深浅色主题的方形矢量图标
-├── profiles/plugin-priors.json         # 内置工具与主流插件耗时先验表
-├── rules/AGENTS.md                     # 轻量级多步任务步骤锚定规则
-├── skills/task-eta/SKILL.md            # 按需激活的进度看板与校准技能
+├── plugin.json                              # Antigravity 插件清单 (v0.3.0)
+├── hooks.json                               # 6 大生命周期事件采集配置
+├── mcp_config.json                          # 本地 Stdio MCP Server 与 MCP App 注册
+├── eta-collector / eta-collector.cmd        # 跨平台极速 Hook 启动器
+├── eta-mcp-server / eta-mcp-server.cmd      # 跨平台 MCP Server 启动器
+├── assets/logo.svg                          # 适配深浅色主题的矢量图标
+├── profiles/plugin-priors.json              # 内置工具与主流插件耗时先验表
+├── rules/AGENTS.md                          # 轻量级多步任务步骤锚定规则
+├── skills/task-eta/SKILL.md                 # 按需激活的进度看板与校准技能
 ├── src/
-│   ├── collector/                      # C# 原生采集器 + Python 跨平台采集器
-│   ├── server/                         # C# 原生 MCP 服务 + Python 跨平台 MCP 服务
-│   └── ui/app.html                     # 单文件零外部依赖 MCP App 进度条面板
-├── scripts/                            # 编译与端到端冒烟测试脚本
+│   ├── collector/Collector.cs & collector.py        # 双平台生命周期采集与 Softplus 估算引擎
+│   ├── server/EtaMcpServer.cs & eta_mcp_server.py   # 1Hz 实时插值、多任务聚合与热更新 MCP 服务
+│   └── ui/app.html                                  # 四层响应式侧边栏看板 (含并发切换与准确率账本)
+├── scripts/
+│   ├── build-windows.ps1                    # Windows 零依赖原生编译脚本
+│   ├── install-global.ps1                   # 全局插件目录热更新安装脚本
+│   ├── test-smoke.ps1                       # 端到端冒烟测试
+│   ├── test-multitask-and-ledger.ps1        # 多任务并发与准确率账本自动化测试
+│   ├── realtime-curve-benchmark.ps1         # 1Hz 物理墙钟四场景曲线基准测试
+│   └── stress-test.ps1                      # 高并发长时间浸泡压测脚本
+├── reports/
+│   ├── REALTIME_TEST_REPORT.md              # 1Hz 曲线校准与停止冻结实测报告
+│   ├── realtime-curves.json                 # 1Hz 逐秒原始采样轨迹数据
+│   ├── real-conversation-calibration.md     # 50 分钟跨轮真实会话计时校准报告
+│   └── stress-test-latest.md                # 1 小时 22,202 事件压测报告
 └── docs/
-    ├── DEVELOPMENT_PLAN.md             # 完整架构与算法开发方案
-    └── PLUGIN_ECOSYSTEM_INTEGRATION.md # Antigravity 主流插件生态调研与对接规范
+    ├── DEVELOPMENT_PLAN.md                  # 架构与算法设计文档
+    ├── PLUGIN_ECOSYSTEM_INTEGRATION.md      # 主流开源插件生态对接矩阵
+    └── STRESS_TEST_GUIDE.md                 # 压测与真实会话校准指南
 ```
 
 ---
 
 ## 📄 开源协议
 
-本项目基于 [MIT License](LICENSE) 开源。欢迎提交 Issue 与 PR 扩展更多插件耗时画像！
+本项目基于 [MIT License](LICENSE) 开源，欢迎提交 Issue 与 PR！

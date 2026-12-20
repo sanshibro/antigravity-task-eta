@@ -175,15 +175,16 @@ try {
     $sw3.Stop()
 
     # =========================================================================
-    # SCENARIO 4: Mid-Stream Hard Cancel WITHOUT Stop Hook (Host DB-WAL CASCADE_RUN_STATUS_IDLE detection)
+    # SCENARIO 4: Mid-Stream Hard Cancel WITHOUT Stop Hook (Host transcript.jsonl CANCELED detection)
     # =========================================================================
-    Write-Host "Running Scenario 4: Mid-Stream Hard Abort (No Stop Hook, WAL CASCADE_RUN_STATUS_IDLE auto-freeze)..."
+    Write-Host "Running Scenario 4: Mid-Stream Hard Abort (No Stop Hook, transcript.jsonl status=CANCELED auto-freeze)..."
     $c4 = "bench-hard-abort-wal"
     $mockAgyDir = Join-Path $tmp "mock_agy"
-    New-Item -ItemType Directory -Force -Path $mockAgyDir | Out-Null
+    $mockLogDir = Join-Path $mockAgyDir "brain\$c4\.system_generated\logs"
+    New-Item -ItemType Directory -Force -Path $mockLogDir | Out-Null
     $env:AGY_SUMMARY_DIR = $mockAgyDir
-    $walPath = Join-Path $mockAgyDir "conversation_summaries.db-wal"
-    [System.IO.File]::WriteAllText($walPath, "header $c4 CASCADE_RUN_STATUS_RUNNING tail", [System.Text.Encoding]::ASCII)
+    $trPath = Join-Path $mockLogDir "transcript.jsonl"
+    [System.IO.File]::WriteAllText($trPath, "{`"step_index`":1,`"source`":`"USER_EXPLICIT`",`"type`":`"USER_INPUT`",`"status`":`"DONE`"}`n", (New-Object System.Text.UTF8Encoding($false)))
 
     $sw4 = [System.Diagnostics.Stopwatch]::StartNew()
     Send-Hook @{ conversationId=$c4; hookEventName="SessionStart"; modelName="gemini-4-carbon-high"; lastUserInput="plan test" }
@@ -192,8 +193,8 @@ try {
     $curve4 = @()
     for ($sec = 1; $sec -le 8; $sec++) {
         if ($sec -eq 4) {
-            # Simulate user clicking red Stop button mid-LLM-stream: NO Stop hook fires, only WAL transitions to IDLE!
-            [System.IO.File]::AppendAllText($walPath, " update $c4 CASCADE_RUN_STATUS_IDLE end", [System.Text.Encoding]::ASCII)
+            # Simulate user clicking red Stop button mid-LLM-stream: NO Stop hook fires, Antigravity appends status=CANCELED to transcript.jsonl!
+            [System.IO.File]::AppendAllText($trPath, "{`"step_index`":2,`"source`":`"MODEL`",`"type`":`"PLANNER_RESPONSE`",`"status`":`"CANCELED`"}`n", (New-Object System.Text.UTF8Encoding($false)))
         }
         while ($sw4.Elapsed.TotalSeconds -lt $sec) { Start-Sleep -Milliseconds 40 }
         $st4 = Poll-State $c4
