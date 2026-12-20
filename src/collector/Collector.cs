@@ -178,14 +178,21 @@ namespace AntigravityTaskEta
             }
             state["updatedAtMs"] = nowMs;
 
-            // Optional external sub-step progress file
+            // Optional external sub-step progress file (only honor if updated within current mission!)
             string extPath = Path.Combine(extDir, convId + ".json");
             if (File.Exists(extPath))
             {
                 var extData = LoadJsonDict(extPath, serializer);
-                if (extData.Count > 0)
+                long extUpdated = GetLong(extData, "updatedAtMs", 0L);
+                long mStart = GetLong(state, "missionStartedAtMs", 0L);
+                if (extData.Count > 0 && extUpdated >= mStart)
                 {
                     state["externalProgress"] = extData;
+                }
+                else
+                {
+                    try { File.Delete(extPath); } catch { }
+                    state["externalProgress"] = new Dictionary<string, object>();
                 }
             }
 
@@ -354,16 +361,23 @@ namespace AntigravityTaskEta
                 {
                     state["status"] = "completed";
                     state["currentActivity"] = "整场任务已完成";
-                    long totalTurnSec = Math.Max(1L, GetLong(state, "activeElapsedMs", 1000L) / 1000L);
+                    long rawActiveSec = Math.Max(1L, GetLong(state, "activeElapsedMs", 1000L) / 1000L);
                     if (GetLong(state, "explicitTargetSec", 0L) == 0L)
                     {
-                        UpdateEwma(ewma, "turn_total:" + modelName, (double)totalTurnSec);
+                        UpdateEwma(ewma, "turn_total:" + modelName, (double)rawActiveSec);
                     }
-                    AppendAccuracyLedger(historyDir, state, totalTurnSec, nowMs, serializer);
+                    RecomputeEta(state, ewma, nowMs);
+                    var finalEta = GetDict(state, "eta");
+                    long finalElapsedSec = finalEta != null ? GetLong(finalEta, "elapsedSec", rawActiveSec) : rawActiveSec;
+                    AppendAccuracyLedger(historyDir, state, finalElapsedSec, nowMs, serializer);
+                    outputJson = "{\"decision\":\"stop\"}";
                 }
 
-                RecomputeEta(state, ewma, nowMs);
-                outputJson = "{\"decision\":\"stop\"}";
+                if (GetStr(state, "status", "") != "completed")
+                {
+                    RecomputeEta(state, ewma, nowMs);
+                    outputJson = "{\"decision\":\"stop\"}";
+                }
             }
 
             SaveJsonAtomically(statePath, state, serializer);
