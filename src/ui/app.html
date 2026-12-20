@@ -416,27 +416,30 @@
 
       const remMin = Number(eta.etaMinSec || 0);
       const remMax = Number(eta.etaMaxSec || 0);
+      const remPoint = Number(eta.etaPointSec != null ? eta.etaPointSec : Math.round((remMin + remMax) / 2));
       const totMin = Number(eta.totalMinSec != null ? eta.totalMinSec : (elapsedSec + remMin));
       const totMax = Number(eta.totalMaxSec != null ? eta.totalMaxSec : (elapsedSec + remMax));
+      const totPoint = Number(eta.totalPointSec != null ? eta.totalPointSec : Math.round((totMin + totMax) / 2));
       const initMin = Number(eta.initialTotalMinSec || totMin);
       const initMax = Number(eta.initialTotalMaxSec || totMax);
+      const initPoint = Math.round((initMin + initMax) / 2);
       const expTarget = Number(eta.explicitTargetSec || data.explicitTargetSec || 0);
 
       document.getElementById("totalEstVal").textContent = status === "completed"
         ? formatSec(elapsedSec)
-        : ("~" + formatSec(totMin) + " – " + formatSec(totMax));
+        : ("约 " + formatSec(totPoint) + " (" + formatSec(totMin) + "–" + formatSec(totMax) + ")");
       document.getElementById("baselineSub").textContent = expTarget > 0
-        ? ("目标锚定 " + formatSec(expTarget) + " · 基线 ~" + formatSec(initMin) + "–" + formatSec(initMax))
-        : ("初始基线: ~" + formatSec(initMin) + " – " + formatSec(initMax));
+        ? ("目标锚定 " + formatSec(expTarget) + " · 初始约 " + formatSec(initPoint))
+        : ("初始基线: 约 " + formatSec(initPoint) + " (" + formatSec(initMin) + "–" + formatSec(initMax) + ")");
 
       document.getElementById("elapsedVal").textContent = formatSec(elapsedSec);
       document.getElementById("elapsedSub").textContent = bgSec > 0
         ? ("前台 " + formatSec(agentSec) + " · 后台 " + formatSec(bgSec))
-        : ("累计活跃执行 · 工具 " + Number(data.toolCallCount || 0) + " 次");
+        : ("当前任务活跃执行 · 工具 " + Number(data.toolCallCount || 0) + " 次");
 
       document.getElementById("remVal").textContent = status === "completed"
         ? "0s (已收尾)"
-        : ("~" + formatSec(remMin) + " – " + formatSec(remMax));
+        : ("约 " + formatSec(remPoint) + " (" + formatSec(remMin) + "–" + formatSec(remMax) + ")");
 
       const confMap = { high: "高", medium: "中", low: "低" };
       const vel = eta.velocityFactor ? (" · v=" + eta.velocityFactor + "x") : "";
@@ -449,28 +452,34 @@
       document.getElementById("currentStageDetail").textContent =
         eta.localStageSummary || data.currentActivity || "";
 
-      const steps = Array.isArray(data.steps) ? data.steps : [];
-      const doneSteps = Number(eta.doneSteps != null ? eta.doneSteps : steps.filter(s => s.status === "done").length);
-      document.getElementById("stepCountSub").textContent = steps.length > 0
-        ? ("步骤完成 " + doneSteps + "/" + steps.length + (eta.stepProgressPercent ? (" (" + eta.stepProgressPercent + "%)") : ""))
-        : "无固定步骤清单";
+      const explicitSteps = Array.isArray(data.steps) ? data.steps : [];
+      const autoStages = Array.isArray(data.autoStages) ? data.autoStages : [];
+      const usingExplicit = explicitSteps.length > 0;
+      const stagesToRender = usingExplicit ? explicitSteps : autoStages;
+
+      const doneSteps = stagesToRender.filter(s => s.status === "done" || s.status === "skipped").length;
+      document.getElementById("stepCountSub").textContent = usingExplicit
+        ? ("任务步骤 " + doneSteps + "/" + stagesToRender.length + (eta.stepProgressPercent ? (" (" + eta.stepProgressPercent + "%)") : ""))
+        : (stagesToRender.length > 0 ? ("自动全流程阶段 " + doneSteps + "/" + stagesToRender.length) : "初始化任务阶段中…");
 
       const stepsList = document.getElementById("stepsList");
-      if (steps.length > 0) {
-        stepsList.innerHTML = steps.map((s) => {
-          const icon = s.status === "done" ? "✅" : s.status === "in_progress" ? "🔄" : s.status === "failed" ? "❌" : "⬜";
+      if (stagesToRender.length > 0) {
+        stepsList.innerHTML = stagesToRender.map((s) => {
+          const icon = s.status === "done" ? "✅" : s.status === "in_progress" ? "🔄" : s.status === "skipped" ? "⏭️" : s.status === "failed" ? "❌" : "⬜";
           const llmS = Math.round(Number(s.llmMs || 0) / 1000);
           const coreS = Math.round(Number(s.coreToolMs || 0) / 1000);
           const cmdS = Math.round(Number(s.cmdMs || 0) / 1000);
           const plgS = Math.round(Number(s.pluginMs || 0) / 1000);
           const trackedTotal = Number(s.llmMs || 0) + Number(s.coreToolMs || 0) + Number(s.cmdMs || 0) + Number(s.pluginMs || 0);
-          const expS = Number(s.expectedSec || 25);
+          const expS = Number(s.expectedSec || 20);
           const dur = s.status === "done"
             ? ("实测 " + formatSec(Math.max(Number(s.durationMs || 0), trackedTotal) / 1000))
-            : (s.status === "in_progress"
-              ? ("本步已用 " + formatSec(trackedTotal / 1000) + " / 预计 ~" + formatSec(expS))
-              : ("预计 ~" + formatSec(expS)));
-          const catText = s.categoryLabel || s.category || "步骤";
+            : (s.status === "skipped"
+              ? "已跳过"
+              : (s.status === "in_progress"
+                ? ("本阶段已用 " + formatSec(trackedTotal / 1000) + " / 预计 ~" + formatSec(expS))
+                : ("预计 ~" + formatSec(expS))));
+          const catText = s.categoryLabel || s.category || "阶段";
           const subPhase = s.currentSubPhase || (s.status === "done" ? "已完成" : "待执行");
           const errBadge = Number(s.errorCount || 0) > 0 ? (" · ⚠ 重试 " + s.errorCount + "次") : "";
 
@@ -492,13 +501,16 @@
             </div>
             <div class="step-sub">
               <div class="step-sub-meta">
-                <span>子阶段: ${escapeHtml(subPhase)}${errBadge}</span>
+                <span>状态: ${escapeHtml(subPhase)}${errBadge}</span>
                 <span>LLM ${formatSec(llmS)} · 文件 ${formatSec(coreS)} · 命令 ${formatSec(cmdS)} · 插件 ${formatSec(plgS)}</span>
               </div>
               ${barHtml}
             </div>
           </div>`;
         }).join("");
+      } else {
+        // CRITICAL: Always clear stale steps from any previous finished mission!
+        stepsList.innerHTML = `<div class="step-item"><span style="color:var(--text-secondary)">正在初始化当前任务全流程阶段…</span></div>`;
       }
 
       const bd = data.pluginBreakdownMs || {};
@@ -518,6 +530,10 @@
             <span>${escapeHtml(k)}: ${formatSec(Number(v) / 1000)} (${share}%)</span>
           </div>`;
         }).join("");
+      } else {
+        // CRITICAL: Always clear stale telemetry bar from previous finished mission!
+        stackedBar.innerHTML = "";
+        legendGrid.innerHTML = `<div class="legend-item"><span style="color:var(--text-secondary)">等待当前任务首项耗时采样…</span></div>`;
       }
     }
 

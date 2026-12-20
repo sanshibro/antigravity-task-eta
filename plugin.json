@@ -1,7 +1,7 @@
 {
   "name": "task-eta",
   "displayName": "Task ETA & Progress Bar",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Real-time visual progress bars and dynamic remaining-time (ETA) estimation for Google Antigravity tasks, featuring zero-token inline milestone bars, an MCP App live dashboard, and seamless multi-plugin latency profiling.",
   "logo": "assets/logo.svg",
   "author": {

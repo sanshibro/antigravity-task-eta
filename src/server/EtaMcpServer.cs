@@ -425,6 +425,50 @@ namespace AntigravityTaskEta
             }
             state["activeElapsedMs"] = liveActive;
 
+            // Live-interpolate in-flight LLM thinking or active tool execution into pluginBreakdownMs & active stage!
+            long invStart = state.ContainsKey("currentInvocationStartMs") && state["currentInvocationStartMs"] != null ? Convert.ToInt64(state["currentInvocationStartMs"]) : 0L;
+            long toolStart = state.ContainsKey("currentToolStartMs") && state["currentToolStartMs"] != null ? Convert.ToInt64(state["currentToolStartMs"]) : 0L;
+            string curTool = state.ContainsKey("currentToolName") && state["currentToolName"] != null ? Convert.ToString(state["currentToolName"]) : "";
+
+            var bd = state.ContainsKey("pluginBreakdownMs") ? state["pluginBreakdownMs"] as Dictionary<string, object> : null;
+            if (bd == null)
+            {
+                bd = new Dictionary<string, object>();
+                state["pluginBreakdownMs"] = bd;
+            }
+
+            string activeStageField = "llmMs";
+            if (invStart > 0L && status != "background_running")
+            {
+                long curLlm = bd.ContainsKey("LLM Thinking") ? Convert.ToInt64(bd["LLM Thinking"]) : 0L;
+                bd["LLM Thinking"] = curLlm + inFlightMs;
+                activeStageField = "llmMs";
+            }
+            else if (toolStart > 0L && status != "background_running")
+            {
+                string bName = curTool == "run_command" ? "Shell & Commands" : (curTool.StartsWith("mcp_") ? "Plugin: " + curTool.Substring(4).Split('_')[0] : "Core Tools");
+                long curVal = bd.ContainsKey(bName) ? Convert.ToInt64(bd[bName]) : 0L;
+                bd[bName] = curVal + inFlightMs;
+                activeStageField = curTool == "run_command" ? "cmdMs" : (curTool.StartsWith("mcp_") ? "pluginMs" : "coreToolMs");
+            }
+
+            var stageList = (state.ContainsKey("steps") && (state["steps"] as ArrayList) != null && (state["steps"] as ArrayList).Count > 0)
+                ? (state["steps"] as ArrayList)
+                : (state.ContainsKey("autoStages") ? state["autoStages"] as ArrayList : null);
+            if (stageList != null)
+            {
+                foreach (object item in stageList)
+                {
+                    var stg = item as Dictionary<string, object>;
+                    if (stg != null && stg.ContainsKey("status") && Convert.ToString(stg["status"]) == "in_progress")
+                    {
+                        long prevFieldMs = stg.ContainsKey(activeStageField) && stg[activeStageField] != null ? Convert.ToInt64(stg[activeStageField]) : 0L;
+                        stg[activeStageField] = prevFieldMs + inFlightMs;
+                        break;
+                    }
+                }
+            }
+
             var eta = state.ContainsKey("eta") ? state["eta"] as Dictionary<string, object> : null;
             if (eta != null)
             {
@@ -432,18 +476,24 @@ namespace AntigravityTaskEta
                 int prevSnapElapsed = eta.ContainsKey("elapsedSec") ? Convert.ToInt32(eta["elapsedSec"]) : liveElapsedSec;
                 int deltaElapsedSec = Math.Max(0, liveElapsedSec - prevSnapElapsed);
                 int oldRemMin = eta.ContainsKey("etaMinSec") ? Convert.ToInt32(eta["etaMinSec"]) : 15;
-                int oldRemMax = eta.ContainsKey("etaMaxSec") ? Convert.ToInt32(eta["etaMaxSec"]) : 45;
+                int oldRemMax = eta.ContainsKey("etaMaxSec") ? Convert.ToInt32(eta["etaMaxSec"]) : 25;
+                int oldRemPoint = eta.ContainsKey("etaPointSec") ? Convert.ToInt32(eta["etaPointSec"]) : ((oldRemMin + oldRemMax) / 2);
 
+                int liveRemPoint = oldRemPoint > deltaElapsedSec
+                    ? (oldRemPoint - deltaElapsedSec)
+                    : Math.Max(4, (int)Math.Round((deltaElapsedSec - oldRemPoint) * 0.22) + 4);
                 int liveRemMin = oldRemMin > deltaElapsedSec
                     ? (oldRemMin - deltaElapsedSec)
-                    : Math.Max(5, (int)Math.Round((deltaElapsedSec - oldRemMin) * 0.30) + 5);
+                    : Math.Max(3, liveRemPoint - 3);
                 int liveRemMax = oldRemMax > deltaElapsedSec
-                    ? Math.Max(liveRemMin + 5, oldRemMax - deltaElapsedSec)
-                    : Math.Max(liveRemMin + 10, (int)Math.Round(liveRemMin * 1.7));
+                    ? Math.Max(liveRemMin + 3, oldRemMax - deltaElapsedSec)
+                    : Math.Max(liveRemMin + 4, (int)Math.Round(liveRemPoint * 1.10));
 
                 eta["elapsedSec"] = liveElapsedSec;
+                eta["etaPointSec"] = liveRemPoint;
                 eta["etaMinSec"] = liveRemMin;
                 eta["etaMaxSec"] = liveRemMax;
+                eta["totalPointSec"] = liveElapsedSec + liveRemPoint;
                 eta["totalMinSec"] = liveElapsedSec + liveRemMin;
                 eta["totalMaxSec"] = liveElapsedSec + liveRemMax;
             }

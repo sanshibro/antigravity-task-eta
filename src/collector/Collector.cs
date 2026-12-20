@@ -369,7 +369,7 @@ namespace AntigravityTaskEta
                     RecomputeEta(state, ewma, nowMs);
                     var finalEta = GetDict(state, "eta");
                     long finalElapsedSec = finalEta != null ? GetLong(finalEta, "elapsedSec", rawActiveSec) : rawActiveSec;
-                    AppendAccuracyLedger(historyDir, state, finalElapsedSec, nowMs, serializer);
+                    AppendAccuracyLedger(historyDir, state, ewma, finalElapsedSec, nowMs, serializer);
                     outputJson = "{\"decision\":\"stop\"}";
                 }
 
@@ -448,6 +448,7 @@ namespace AntigravityTaskEta
             state["backgroundActive"] = false;
             state["status"] = "running";
             state["steps"] = new ArrayList();
+            state["autoStages"] = new ArrayList();
             state["recentTools"] = new ArrayList();
             state["inFlightTools"] = new Dictionary<string, object>();
             state["pluginBreakdownMs"] = new Dictionary<string, object>();
@@ -723,14 +724,21 @@ namespace AntigravityTaskEta
 
             if (status == "completed")
             {
+                var stepsDoneCheck = state.ContainsKey("steps") ? state["steps"] as ArrayList : null;
+                if (stepsDoneCheck == null || stepsDoneCheck.Count == 0)
+                {
+                    state["autoStages"] = BuildAutoMissionStages(state, "已完成", Math.Max(10.0, elapsedSec), "completed");
+                }
                 int initMinDone = (int)GetLong(state, "initialTotalMinSec", elapInt);
                 int initMaxDone = (int)GetLong(state, "initialTotalMaxSec", elapInt);
                 state["eta"] = new Dictionary<string, object>
                 {
                     { "progressPercent", 100 },
                     { "elapsedSec", elapInt },
+                    { "etaPointSec", 0 },
                     { "etaMinSec", 0 },
                     { "etaMaxSec", 0 },
+                    { "totalPointSec", elapInt },
                     { "totalMinSec", elapInt },
                     { "totalMaxSec", elapInt },
                     { "initialTotalMinSec", initMinDone > 0 ? initMinDone : elapInt },
@@ -856,11 +864,11 @@ namespace AntigravityTaskEta
                     : (doneCount * 100 / Math.Max(1, totalCount));
                 stepPct = Math.Max(5, Math.Min(95, stepPct));
 
-                // Lock initial baseline from steps (rank 2) or explicit target (rank 3)
+                // Lock tight initial baseline from steps (rank 2) or explicit target (rank 3)
                 if (explicitTargetSec > 0)
                 {
-                    int baseMin = (int)Math.Round(explicitTargetSec * 0.92);
-                    int baseMax = (int)Math.Round(explicitTargetSec * 1.12);
+                    int baseMin = (int)Math.Round(explicitTargetSec * 0.96);
+                    int baseMax = (int)Math.Round(explicitTargetSec * 1.06);
                     UpdateBaselineIfHigherRank(state, baseMin, baseMax, 3, "explicit_target");
 
                     double targetRemMean = elapsedSec < explicitTargetSec
@@ -869,22 +877,29 @@ namespace AntigravityTaskEta
                     if (targetRemMean > remMeanSec)
                     {
                         remMeanSec = targetRemMean;
-                        remP80Sec = Math.Max(remP80Sec, targetRemMean * 1.15 + consecutiveErrors * 45.0);
                     }
                 }
                 else
                 {
-                    int baseStepMin = (int)Math.Max(10, Math.Round(unscaledPriorSum * 0.85));
-                    int baseStepMax = (int)Math.Max(20, Math.Round(unscaledPriorSum * 1.85));
+                    int baseStepMin = (int)Math.Max(10, Math.Round(unscaledPriorSum * 0.89));
+                    int baseStepMax = (int)Math.Max(baseStepMin + 6, Math.Round(unscaledPriorSum * 1.14));
                     UpdateBaselineIfHigherRank(state, baseStepMin, baseStepMax, 2, "steps");
                 }
 
-                int etaMin = (int)Math.Max(4, Math.Round(explicitTargetSec > 0 ? remMeanSec * 0.95 : Math.Max(remMeanSec - Math.Sqrt(remMeanSec) * 1.4, remMeanSec * 0.82)));
-                // Uncertainty band scales with sqrt(remMeanSec) rather than 1.85*remMeanSec so Total Max stays stable instead of shrinking -0.85s/sec!
-                double spreadSec = explicitTargetSec > 0
-                    ? Math.Max(10.0, remMeanSec * 0.14 + consecutiveErrors * 40.0)
-                    : Math.Max(12.0, Math.Sqrt(Math.Max(1.0, remMeanSec)) * 4.2 + remMeanSec * 0.18 + consecutiveErrors * 40.0);
-                int etaMax = (int)Math.Max(etaMin + 6, Math.Round(remMeanSec + spreadSec));
+                // Ultra-tight, decisive interval band (±5% to ±9% around expected value, capped absolute spread)
+                string confidence = (explicitTargetSec > 0 || (doneCount >= 2 && consecutiveErrors == 0)) ? "high" : "medium";
+                double adaptiveBand = GetEwmaValue(ewma, "err_band:steps", confidence == "high" ? 0.06 : 0.085);
+                adaptiveBand = Math.Max(0.045, Math.Min(0.11, adaptiveBand));
+
+                double lowRatio = explicitTargetSec > 0 ? 0.03 : adaptiveBand * 0.80;
+                double highRatio = explicitTargetSec > 0 ? 0.045 : adaptiveBand * 0.95;
+                int halfLow = (int)Math.Min(90.0, Math.Max(2.0, Math.Round(remMeanSec * lowRatio)));
+                int halfHigh = (int)Math.Min(120.0, Math.Max(3.0, Math.Round(remMeanSec * highRatio + consecutiveErrors * 12.0)));
+
+                int remPoint = (int)Math.Max(4, Math.Round(remMeanSec));
+                int etaMin = Math.Max(2, remPoint - halfLow);
+                int etaMax = Math.Max(etaMin + 3, remPoint + halfHigh);
+                int totalPoint = elapInt + remPoint;
                 int totalMin = elapInt + etaMin;
                 int totalMax = elapInt + etaMax;
 
@@ -896,7 +911,6 @@ namespace AntigravityTaskEta
                     finalPct = Math.Max(5, Math.Min(96, finalPct));
                 }
 
-                string confidence = (explicitTargetSec > 0 || (doneCount >= 2 && consecutiveErrors == 0)) ? "high" : "medium";
                 string phaseLabel = !string.IsNullOrEmpty(activeStepTitle)
                     ? string.Format("{0}/{1} · {2}", Math.Min(totalCount, doneCount + 1), totalCount, activeStepTitle)
                     : string.Format("已完成 {0}/{1} 步", doneCount, totalCount);
@@ -910,8 +924,10 @@ namespace AntigravityTaskEta
                     { "progressPercent", finalPct },
                     { "stepProgressPercent", stepPct },
                     { "elapsedSec", elapInt },
+                    { "etaPointSec", remPoint },
                     { "etaMinSec", etaMin },
                     { "etaMaxSec", etaMax },
+                    { "totalPointSec", totalPoint },
                     { "totalMinSec", totalMin },
                     { "totalMaxSec", totalMax },
                     { "initialTotalMinSec", (int)GetLong(state, "initialTotalMinSec", totalMin) },
@@ -953,24 +969,25 @@ namespace AntigravityTaskEta
                 : 0.0;
             double remSurvivalMean = Math.Max(5.0, softRem + overrunTail + consecutiveErrors * 20.0);
 
-            double fbSpread = explicitTargetSec > 0
-                ? Math.Max(10.0, remSurvivalMean * 0.12 + consecutiveErrors * 35.0)
-                : Math.Max(14.0, Math.Sqrt(remSurvivalMean) * 4.0 + remSurvivalMean * 0.15 + consecutiveErrors * 35.0);
+            bool hasLearnedTurnPrior = ewma != null && ewma.ContainsKey("turn_total:" + modelName);
+            double unstructBand = GetEwmaValue(ewma, "err_band:unstructured", hasLearnedTurnPrior ? 0.075 : 0.10);
+            unstructBand = Math.Max(0.05, Math.Min(0.12, unstructBand));
 
             if (explicitTargetSec > 0)
             {
-                UpdateBaselineIfHigherRank(state, (int)Math.Round(explicitTargetSec * 0.94), (int)Math.Round(explicitTargetSec * 1.10), 3, "explicit_target");
+                UpdateBaselineIfHigherRank(state, (int)Math.Round(explicitTargetSec * 0.96), (int)Math.Round(explicitTargetSec * 1.05), 3, "explicit_target");
             }
             else
             {
-                int initUnstructMin = (int)Math.Max(15, Math.Round(baseTurnSec * 0.85));
-                int initUnstructMax = (int)Math.Max(initUnstructMin + 15, Math.Round(baseTurnSec + Math.Sqrt(baseTurnSec) * 4.0 + baseTurnSec * 0.15));
-                UpdateBaselineIfHigherRank(state, initUnstructMin, initUnstructMax, 1, "unstructured");
+                int initHalfLow = (int)Math.Min(60.0, Math.Max(3.0, Math.Round(baseTurnSec * unstructBand * 0.80)));
+                int initHalfHigh = (int)Math.Min(75.0, Math.Max(4.0, Math.Round(baseTurnSec * unstructBand * 0.95)));
+                int basePoint = (int)Math.Max(12, Math.Round(baseTurnSec));
+                UpdateBaselineIfHigherRank(state, Math.Max(8, basePoint - initHalfLow), basePoint + initHalfHigh, 1, "unstructured");
             }
 
             int fallbackPct = (int)Math.Round((elapsedSec / Math.Max(1.0, elapsedSec + remSurvivalMean)) * 100.0);
             fallbackPct = Math.Max(6, Math.Min(94, fallbackPct));
-            string fallbackConf = explicitTargetSec > 0 ? "medium" : "low";
+            string fallbackConf = (explicitTargetSec > 0 || hasLearnedTurnPrior) ? "medium" : "low";
 
             var ext = GetDict(state, "externalProgress");
             if (ext != null && ext.ContainsKey("percent"))
@@ -981,17 +998,26 @@ namespace AntigravityTaskEta
                 fallbackConf = "medium";
             }
 
-            int fbMin = (int)Math.Max(4, Math.Round(explicitTargetSec > 0 ? remSurvivalMean * 0.95 : Math.Max(remSurvivalMean - Math.Sqrt(remSurvivalMean) * 1.2, remSurvivalMean * 0.84)));
-            int fbMax = (int)Math.Max(fbMin + 6, Math.Round(remSurvivalMean + fbSpread));
+            int fbRemPoint = (int)Math.Max(4, Math.Round(remSurvivalMean));
+            int fbHalfLow = (int)Math.Min(75.0, Math.Max(2.0, Math.Round(remSurvivalMean * (explicitTargetSec > 0 ? 0.03 : unstructBand * 0.80))));
+            int fbHalfHigh = (int)Math.Min(90.0, Math.Max(3.0, Math.Round(remSurvivalMean * (explicitTargetSec > 0 ? 0.045 : unstructBand * 0.95) + consecutiveErrors * 12.0)));
+            int fbMin = Math.Max(2, fbRemPoint - fbHalfLow);
+            int fbMax = Math.Max(fbMin + 3, fbRemPoint + fbHalfHigh);
+            int fbTotalPoint = elapInt + fbRemPoint;
             int fbTotalMin = elapInt + fbMin;
             int fbTotalMax = elapInt + fbMax;
+
+            // Auto-synthesize whole-mission pipeline stages when update_steps was not explicitly called
+            state["autoStages"] = BuildAutoMissionStages(state, inferredPhase, baseTurnSec, status);
 
             state["eta"] = new Dictionary<string, object>
             {
                 { "progressPercent", fallbackPct },
                 { "elapsedSec", elapInt },
+                { "etaPointSec", fbRemPoint },
                 { "etaMinSec", fbMin },
                 { "etaMaxSec", fbMax },
+                { "totalPointSec", fbTotalPoint },
                 { "totalMinSec", fbTotalMin },
                 { "totalMaxSec", fbTotalMax },
                 { "initialTotalMinSec", (int)GetLong(state, "initialTotalMinSec", fbTotalMin) },
@@ -1186,6 +1212,76 @@ namespace AntigravityTaskEta
             return "tool:" + toolName;
         }
 
+        private static ArrayList BuildAutoMissionStages(Dictionary<string, object> state, string inferredPhase, double expectedTurnSec, string missionStatus)
+        {
+            long llmMs = GetLong(state, "llmTotalMs", 0L);
+            var bd = GetDict(state, "pluginBreakdownMs");
+            long coreMs = GetLong(bd, "Core Tools", 0L);
+            long cmdMs = GetLong(bd, "Shell & Commands", 0L);
+            long pluginMs = 0L;
+            if (bd != null)
+            {
+                foreach (var kv in bd)
+                {
+                    if (kv.Key.StartsWith("Plugin:") || kv.Key.StartsWith("Subagents"))
+                        pluginMs += GetLong(bd, kv.Key, 0L);
+                }
+            }
+
+            var recent = state.ContainsKey("recentTools") ? state["recentTools"] as ArrayList : null;
+            bool hasReadOrSearch = false, hasEdit = false, hasCmd = false;
+            if (recent != null)
+            {
+                foreach (object r in recent)
+                {
+                    string rt = Convert.ToString(r);
+                    if (rt == "read_file" || rt == "search_web" || rt == "search_marketplace") hasReadOrSearch = true;
+                    else if (rt == "edit_file" || rt == "write_file") hasEdit = true;
+                    else if (rt == "run_command" || rt.StartsWith("mcp_")) hasCmd = true;
+                }
+            }
+
+            bool isDone = missionStatus == "completed";
+            int activeIdx = isDone ? 4 : 0;
+            if (!isDone)
+            {
+                if (hasCmd) activeIdx = 2;
+                else if (hasEdit) activeIdx = 2;
+                else if (hasReadOrSearch) activeIdx = 1;
+                else activeIdx = 0;
+            }
+
+            long planLlmMs = (hasReadOrSearch || hasEdit || hasCmd) ? Math.Min(llmMs, Math.Max(3000L, llmMs / 2)) : llmMs;
+            long execLlmMs = Math.Max(0L, llmMs - planLlmMs);
+
+            var stages = new ArrayList();
+            stages.Add(MakeAutoStage("1. 需求理解与方案规划", "调研探索", activeIdx > 0 || isDone ? "done" : "in_progress", planLlmMs, 0L, 0L, 0L, (int)Math.Max(8, Math.Round(expectedTurnSec * 0.28))));
+            stages.Add(MakeAutoStage("2. 上下文检索与代码分析", "调研探索", isDone || activeIdx > 1 ? (hasReadOrSearch ? "done" : "skipped") : (activeIdx == 1 ? "in_progress" : "pending"), 0L, coreMs, 0L, pluginMs, (int)Math.Max(8, Math.Round(expectedTurnSec * 0.22))));
+            stages.Add(MakeAutoStage("3. 方案执行与工具调用", hasEdit ? "编码实现" : "构建测试", isDone ? ((hasEdit || hasCmd) ? "done" : "skipped") : (activeIdx == 2 ? "in_progress" : "pending"), execLlmMs / 2, 0L, cmdMs, 0L, (int)Math.Max(10, Math.Round(expectedTurnSec * 0.30))));
+            stages.Add(MakeAutoStage("4. 结果校验与回复生成", "通用执行", isDone ? "done" : "pending", isDone ? (execLlmMs - execLlmMs / 2) : 0L, 0L, 0L, 0L, (int)Math.Max(8, Math.Round(expectedTurnSec * 0.20))));
+            return stages;
+        }
+
+        private static Dictionary<string, object> MakeAutoStage(string title, string catLabel, string status, long llmMs, long coreMs, long cmdMs, long pluginMs, int expectedSec)
+        {
+            long sumMs = llmMs + coreMs + cmdMs + pluginMs;
+            string sub = status == "done" ? "已完成" : (status == "skipped" ? "无需执行" : (status == "in_progress" ? "当前执行阶段" : "待执行"));
+            return new Dictionary<string, object>
+            {
+                { "title", title },
+                { "status", status },
+                { "categoryLabel", catLabel },
+                { "durationMs", status == "done" ? sumMs : 0L },
+                { "expectedSec", expectedSec },
+                { "llmMs", llmMs },
+                { "coreToolMs", coreMs },
+                { "cmdMs", cmdMs },
+                { "pluginMs", pluginMs },
+                { "errorCount", 0L },
+                { "currentSubPhase", sub }
+            };
+        }
+
         private static string InferTrajectoryPhase(Dictionary<string, object> state)
         {
             var recent = state.ContainsKey("recentTools") ? state["recentTools"] as ArrayList : null;
@@ -1367,7 +1463,7 @@ namespace AntigravityTaskEta
             return sb.Length > 0 ? sb.ToString() : "default";
         }
 
-        private static void AppendAccuracyLedger(string historyDir, Dictionary<string, object> state, long actualTotalSec, long nowMs, JavaScriptSerializer serializer)
+        private static void AppendAccuracyLedger(string historyDir, Dictionary<string, object> state, Dictionary<string, object> ewma, long actualTotalSec, long nowMs, JavaScriptSerializer serializer)
         {
             try
             {
@@ -1375,8 +1471,15 @@ namespace AntigravityTaskEta
                 long initMax = GetLong(state, "initialTotalMaxSec", 0L);
                 if (initMin <= 0L && initMax <= 0L) return;
                 double initMid = (initMin + initMax) / 2.0;
-                double apePct = actualTotalSec > 0 ? Math.Round(Math.Abs(initMid - actualTotalSec) / (double)actualTotalSec * 100.0, 1) : 0.0;
+                double relErr = actualTotalSec > 0 ? Math.Abs(initMid - actualTotalSec) / (double)actualTotalSec : 0.12;
+                double apePct = Math.Round(relErr * 100.0, 1);
                 bool inRange = (actualTotalSec >= initMin && actualTotalSec <= initMax);
+
+                // Self-tightening adaptive interval band: shrinks toward ±8-10% as local predictions prove accurate!
+                string bSrc = GetStr(state, "baselineSource", "unstructured");
+                string bandKey = bSrc == "steps" ? "err_band:steps" : "err_band:unstructured";
+                double clampedBand = Math.Max(0.07, Math.Min(0.20, relErr));
+                UpdateEwmaAnchored(ewma, bandKey, clampedBand, 0.12);
                 var entry = new Dictionary<string, object>
                 {
                     { "timestampMs", nowMs },
