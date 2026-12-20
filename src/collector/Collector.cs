@@ -342,29 +342,52 @@ namespace AntigravityTaskEta
             {
                 string reason = GetStr(payload, "terminationReason", "NO_TOOL_CALL");
                 bool fullyIdle = GetBool(payload, "fullyIdle", true);
+                bool launchedBg = GetBool(state, "launchedBackgroundJob", false);
                 bool hasUnfinished = HasUnfinishedSteps(state);
 
                 state["terminationReason"] = reason;
-                state["backgroundActive"] = !fullyIdle;
+                state["currentInvocationStartMs"] = 0L;
+                state["currentToolStartMs"] = 0L;
+                state["inFlightTools"] = new Dictionary<string, object>();
 
-                if (!fullyIdle)
+                // 1. User Cancel or Error Abort: ALWAYS freeze timer immediately regardless of idle subagents or unfinished steps!
+                if (reason == "USER_CANCELED" || reason == "ERROR" || reason.StartsWith("MAX_"))
                 {
+                    state["backgroundActive"] = false;
+                    state["launchedBackgroundJob"] = false;
+                    state["status"] = reason == "USER_CANCELED" ? "canceled" : "stopped_error";
+                    state["currentActivity"] = reason == "USER_CANCELED" ? "已由用户手动停止" : ("异常终止: " + reason);
+                    MarkActiveStepStopped(state, reason == "USER_CANCELED" ? "已手动停止" : "异常中断");
+                    RecomputeEta(state, ewma, nowMs);
+                    outputJson = "{\"decision\":\"stop\"}";
+                }
+                // 2. Only stay in background_running if THIS mission explicitly launched a long background command/schedule!
+                // (An idle browser subagent keeps fullyIdle=false forever and must NOT keep the timer ticking!)
+                else if (!fullyIdle && launchedBg)
+                {
+                    state["backgroundActive"] = true;
                     state["status"] = "background_running";
                     state["currentActivity"] = "后台任务 / 定时巡检持续运行中";
+                    RecomputeEta(state, ewma, nowMs);
+                    outputJson = "{\"decision\":\"stop\"}";
                 }
                 else if (hasUnfinished)
                 {
+                    state["backgroundActive"] = false;
                     state["status"] = "paused_unfinished";
-                    state["currentActivity"] = "阶段暂停（等待下一步指令或确认）";
+                    state["currentActivity"] = "阶段已暂停（等待继续指令）";
+                    RecomputeEta(state, ewma, nowMs);
+                    outputJson = "{\"decision\":\"stop\"}";
                 }
                 else
                 {
+                    state["backgroundActive"] = false;
+                    state["launchedBackgroundJob"] = false;
                     state["status"] = "completed";
                     state["currentActivity"] = "整场任务已完成";
                     long rawActiveSec = Math.Max(1L, GetLong(state, "activeElapsedMs", 1000L) / 1000L);
                     if (GetLong(state, "explicitTargetSec", 0L) == 0L)
                     {
-                        // Bucket turn total EWMA strictly by actual executed archetype so 4-min coding turns NEVER inflate 1-min planning/Q&A turns!
                         string doneArchetype = DetectActualArchetype(state);
                         UpdateEwmaAnchored(ewma, "turn_" + doneArchetype + ":" + modelName, (double)rawActiveSec, GetArchetypeDefaultSec(doneArchetype, modelName));
                     }
@@ -372,12 +395,6 @@ namespace AntigravityTaskEta
                     var finalEta = GetDict(state, "eta");
                     long finalElapsedSec = finalEta != null ? GetLong(finalEta, "elapsedSec", rawActiveSec) : rawActiveSec;
                     AppendAccuracyLedger(historyDir, state, ewma, finalElapsedSec, nowMs, serializer);
-                    outputJson = "{\"decision\":\"stop\"}";
-                }
-
-                if (GetStr(state, "status", "") != "completed")
-                {
-                    RecomputeEta(state, ewma, nowMs);
                     outputJson = "{\"decision\":\"stop\"}";
                 }
             }
@@ -399,6 +416,13 @@ namespace AntigravityTaskEta
             {
                 // Brand-new session before any work ran
                 return false;
+            }
+
+            // If previous run was canceled or errored out, start a clean new mission on the user's next prompt!
+            string prevSt = GetStr(state, "status", "");
+            if (prevSt == "canceled" || prevSt == "stopped_error")
+            {
+                return true;
             }
 
             bool bgActive = GetBool(state, "backgroundActive", false);
@@ -448,6 +472,7 @@ namespace AntigravityTaskEta
             state["errorCount"] = 0L;
             state["consecutiveErrors"] = 0L;
             state["backgroundActive"] = false;
+            state["launchedBackgroundJob"] = false;
             state["status"] = "running";
             state["steps"] = new ArrayList();
             state["autoStages"] = new ArrayList();
@@ -575,6 +600,10 @@ namespace AntigravityTaskEta
                     cmdTarget = (int)notifTimeout;
                 }
 
+                if (cmdTarget > 0 || GetBool(toolArgs, "IsDaemon", false))
+                {
+                    state["launchedBackgroundJob"] = true;
+                }
                 if (cmdTarget > 0)
                 {
                     int totalMissionTarget = launchOffsetSec + cmdTarget;
@@ -587,6 +616,7 @@ namespace AntigravityTaskEta
             }
             else if (toolName == "schedule")
             {
+                state["launchedBackgroundJob"] = true;
                 long durSec = GetLong(toolArgs, "DurationSeconds", 0L);
                 int schedTarget = (durSec >= 120 && durSec <= 86400) ? (int)durSec : 0;
 
@@ -871,13 +901,15 @@ namespace AntigravityTaskEta
                             activeStepExpectedSec = expStepInt;
                         }
 
-                        double curRemMean = stElapsed < priorMean
-                            ? (priorMean - stElapsed)
-                            : Math.Max(8.0, Math.Min(60.0, stElapsed * 0.35));
-                        double curRemP80 = Math.Max(curRemMean * 1.6, priorP80 - stElapsed * 0.5);
+                        double stepDiff = priorMean - stElapsed;
+                        double stepTau = Math.Max(1.0, priorMean * 0.10);
+                        double stepSoft = 0.5 * (stepDiff + Math.Sqrt(stepDiff * stepDiff + 4.0 * stepTau * stepTau));
+                        double stepTail = stElapsed > priorMean ? Math.Min(45.0, (stElapsed - priorMean) * 0.22) : 0.0;
+                        double curRemMean = Math.Max(1.0, stepSoft + stepTail);
+                        double curRemP80 = Math.Max(curRemMean * 1.45, priorP80 - stElapsed * 0.5);
                         remMeanSec += curRemMean;
                         remP80Sec += curRemP80;
-                        weightedDone += Math.Min(priorMean * 0.88, stElapsed);
+                        weightedDone += Math.Min(priorMean * 0.92, stElapsed);
                     }
                     else
                     {
@@ -888,8 +920,10 @@ namespace AntigravityTaskEta
 
                 if (consecutiveErrors > 0)
                 {
-                    remMeanSec += 20.0 * consecutiveErrors;
-                    remP80Sec += 45.0 * consecutiveErrors;
+                    double retryRefSec = activeStepExpectedSec > 0 ? (double)activeStepExpectedSec : 16.0;
+                    double retryAddSec = Math.Max(4.0, Math.Min(20.0, retryRefSec * 0.55));
+                    remMeanSec += retryAddSec * consecutiveErrors;
+                    remP80Sec += retryAddSec * 1.8 * consecutiveErrors;
                 }
 
                 int stepPct = weightedTotal > 0.1
@@ -929,9 +963,9 @@ namespace AntigravityTaskEta
                 int halfLow = (int)Math.Min(90.0, Math.Max(2.0, Math.Round(remMeanSec * lowRatio)));
                 int halfHigh = (int)Math.Min(120.0, Math.Max(3.0, Math.Round(remMeanSec * highRatio + consecutiveErrors * 12.0)));
 
-                int remPoint = (int)Math.Max(4, Math.Round(remMeanSec));
-                int etaMin = Math.Max(2, remPoint - halfLow);
-                int etaMax = Math.Max(etaMin + 3, remPoint + halfHigh);
+                int remPoint = (int)Math.Max(1, Math.Round(remMeanSec));
+                int etaMin = Math.Max(1, remPoint - halfLow);
+                int etaMax = Math.Max(etaMin + 2, remPoint + halfHigh);
                 int totalPoint = elapInt + remPoint;
                 int totalMin = elapInt + etaMin;
                 int totalMax = elapInt + etaMax;
@@ -945,9 +979,9 @@ namespace AntigravityTaskEta
                     finalPct = (int)Math.Round(0.68 * timePct + 0.32 * stepPct);
                 }
                 finalPct = Math.Max(2, Math.Min(96, finalPct));
-                // Monotonic ratchet when no error occurred and step count didn't expand
+                // Monotonic ratchet: hold steady (pause) during error retries instead of crashing backward by 20+%
                 int prevPctStep = GetPrevProgressPercent(state);
-                if (consecutiveErrors == 0 && finalPct < prevPctStep && prevPctStep < 95)
+                if (finalPct < prevPctStep && prevPctStep < 96)
                 {
                     finalPct = prevPctStep;
                 }
@@ -998,14 +1032,15 @@ namespace AntigravityTaskEta
 
             double expectedTurnSec = explicitTargetSec > 0 ? (double)explicitTargetSec : baseTurnSec;
 
-            // Smooth softplus conditional remaining time
+            // Smooth softplus conditional remaining time (scaled tau avoids artificial upward bias at t=0)
             double diff = expectedTurnSec - elapsedSec;
-            double tau = explicitTargetSec > 0 ? Math.Max(8.0, expectedTurnSec * 0.04) : Math.Max(7.0, expectedTurnSec * 0.16);
+            double tau = explicitTargetSec > 0 ? Math.Max(6.0, expectedTurnSec * 0.035) : Math.Max(1.2, expectedTurnSec * 0.075);
             double softRem = 0.5 * (diff + Math.Sqrt(diff * diff + 4.0 * tau * tau));
             double overrunTail = elapsedSec > expectedTurnSec
                 ? (elapsedSec - expectedTurnSec) * (explicitTargetSec > 0 ? 0.10 : 0.22)
                 : 0.0;
-            double remSurvivalMean = Math.Max(4.0, softRem + overrunTail + consecutiveErrors * 18.0);
+            double errAddUnstruct = consecutiveErrors > 0 ? Math.Max(5.0, Math.Min(20.0, expectedTurnSec * 0.28)) * consecutiveErrors : 0.0;
+            double remSurvivalMean = Math.Max(1.0, softRem + overrunTail + errAddUnstruct);
 
             bool hasLearnedTurnPrior = ewma != null && ewma.ContainsKey(ewmaTurnKey);
             double unstructBand = GetEwmaValue(ewma, "err_band:unstructured", hasLearnedTurnPrior ? 0.07 : 0.09);
@@ -1048,11 +1083,11 @@ namespace AntigravityTaskEta
                 fallbackConf = "medium";
             }
 
-            int fbRemPoint = (int)Math.Max(4, Math.Round(remSurvivalMean));
-            int fbHalfLow = (int)Math.Min(75.0, Math.Max(2.0, Math.Round(remSurvivalMean * (explicitTargetSec > 0 ? 0.03 : unstructBand * 0.80))));
-            int fbHalfHigh = (int)Math.Min(90.0, Math.Max(3.0, Math.Round(remSurvivalMean * (explicitTargetSec > 0 ? 0.045 : unstructBand * 0.95) + consecutiveErrors * 12.0)));
-            int fbMin = Math.Max(2, fbRemPoint - fbHalfLow);
-            int fbMax = Math.Max(fbMin + 3, fbRemPoint + fbHalfHigh);
+            int fbRemPoint = (int)Math.Max(1, Math.Round(remSurvivalMean));
+            int fbHalfLow = (int)Math.Min(75.0, Math.Max(1.0, Math.Round(remSurvivalMean * (explicitTargetSec > 0 ? 0.03 : unstructBand * 0.80))));
+            int fbHalfHigh = (int)Math.Min(90.0, Math.Max(2.0, Math.Round(remSurvivalMean * (explicitTargetSec > 0 ? 0.045 : unstructBand * 0.95) + consecutiveErrors * 10.0)));
+            int fbMin = Math.Max(1, fbRemPoint - fbHalfLow);
+            int fbMax = Math.Max(fbMin + 2, fbRemPoint + fbHalfHigh);
             int fbTotalPoint = elapInt + fbRemPoint;
             int fbTotalMin = elapInt + fbMin;
             int fbTotalMax = elapInt + fbMax;
@@ -1218,8 +1253,8 @@ namespace AntigravityTaskEta
             if (ewma != null && ewma.ContainsKey("cat:" + category))
             {
                 double learned = GetEwmaValue(ewma, "cat:" + category, rawBase);
-                // Blend learned category EWMA with model-scaled prior so transitions stay smooth across model switches
-                return 0.65 * learned + 0.35 * rawBase;
+                // Learned category EWMA is already measured on this workspace & model; use it directly without static inflation
+                return Math.Max(3.0, learned);
             }
             return rawBase;
         }
@@ -1503,6 +1538,20 @@ namespace AntigravityTaskEta
             if (cat == "verification") return "构建测试";
             if (cat == "deployment") return "部署发布";
             return "通用执行";
+        }
+
+        private static void MarkActiveStepStopped(Dictionary<string, object> state, string label)
+        {
+            var steps = state.ContainsKey("steps") ? state["steps"] as ArrayList : null;
+            if (steps == null) return;
+            foreach (object item in steps)
+            {
+                var s = item as Dictionary<string, object>;
+                if (s != null && GetStr(s, "status", "") == "in_progress")
+                {
+                    s["currentSubPhase"] = label;
+                }
+            }
         }
 
         private static void AttributeToActiveStep(Dictionary<string, object> state, string field, long durMs, string subPhase, bool isError)

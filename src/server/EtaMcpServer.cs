@@ -374,6 +374,7 @@ namespace AntigravityTaskEta
                     var d = serializer.Deserialize<Dictionary<string, object>>(File.ReadAllText(statePath, Encoding.UTF8));
                     if (d != null)
                     {
+                        DetectExternalCancelOrIdle(d, convId, statePath, serializer);
                         InterpolateInFlightWallClock(d);
                         return d;
                     }
@@ -401,6 +402,112 @@ namespace AntigravityTaskEta
                 { "steps", new ArrayList() },
                 { "pluginBreakdownMs", new Dictionary<string, object>() }
             };
+        }
+
+        private static void DetectExternalCancelOrIdle(Dictionary<string, object> state, string convId, string statePath, JavaScriptSerializer serializer)
+        {
+            // Secondary safety net: when user clicks Cancel mid-LLM-stream, Antigravity aborts without running Stop hooks,
+            // leaving state["status"] == "running", while updating conversation_summaries.db(-wal) to CASCADE_RUN_STATUS_IDLE!
+            string status = state.ContainsKey("status") && state["status"] != null ? Convert.ToString(state["status"]) : "";
+            if (status != "running" && status != "retrying") return;
+
+            long updatedAt = state.ContainsKey("updatedAtMs") && state["updatedAtMs"] != null ? Convert.ToInt64(state["updatedAtMs"]) : 0L;
+            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            // Give a 3.5s grace window right after turn startup before checking summary DB
+            if (updatedAt <= 0L || (nowMs - updatedAt) < 3500L) return;
+
+            try
+            {
+                string customAgyDir = Environment.GetEnvironmentVariable("AGY_SUMMARY_DIR");
+                string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                string agyDir = !string.IsNullOrWhiteSpace(customAgyDir) ? customAgyDir : Path.Combine(userProfile, ".gemini", "antigravity");
+                string hostStatus = ReadLatestCascadeRunStatus(Path.Combine(agyDir, "conversation_summaries.db-wal"), convId);
+                if (string.IsNullOrEmpty(hostStatus))
+                {
+                    hostStatus = ReadLatestCascadeRunStatus(Path.Combine(agyDir, "conversation_summaries.db"), convId);
+                }
+
+                if (hostStatus == "CASCADE_RUN_STATUS_IDLE" || hostStatus == "CASCADE_RUN_STATUS_CANCELED")
+                {
+                    // Commit in-flight wall-clock up to abort detection and freeze forever!
+                    long inFlightMs = Math.Max(0L, Math.Min(3600000L, nowMs - updatedAt));
+                    long baseActive = state.ContainsKey("activeElapsedMs") && state["activeElapsedMs"] != null ? Convert.ToInt64(state["activeElapsedMs"]) : 0L;
+                    long frozenActiveMs = baseActive + inFlightMs;
+                    int frozenSec = (int)Math.Round(frozenActiveMs / 1000.0);
+
+                    state["activeElapsedMs"] = frozenActiveMs;
+                    state["updatedAtMs"] = nowMs;
+                    state["status"] = "canceled";
+                    state["backgroundActive"] = false;
+                    state["currentInvocationStartMs"] = 0L;
+                    state["currentToolStartMs"] = 0L;
+                    state["currentActivity"] = "已停止 (检测到会话已中断/结束)";
+
+                    var eta = state.ContainsKey("eta") ? state["eta"] as Dictionary<string, object> : null;
+                    if (eta != null)
+                    {
+                        int oldTotPoint = eta.ContainsKey("totalPointSec") ? Convert.ToInt32(eta["totalPointSec"]) : Math.Max(frozenSec + 5, 20);
+                        int frozenPct = oldTotPoint > 0 ? Math.Max(2, Math.Min(96, (int)Math.Round((frozenSec / (double)oldTotPoint) * 100.0))) : 0;
+                        int prevPct = eta.ContainsKey("progressPercent") ? Convert.ToInt32(eta["progressPercent"]) : 0;
+                        if (frozenPct < prevPct && prevPct < 96) frozenPct = prevPct;
+                        eta["elapsedSec"] = frozenSec;
+                        eta["progressPercent"] = frozenPct;
+                        eta["phaseLabel"] = "已手动停止";
+                    }
+
+                    try
+                    {
+                        string tmp = statePath + ".tmp";
+                        File.WriteAllText(tmp, serializer.Serialize(state), new UTF8Encoding(false));
+                        if (File.Exists(statePath)) File.Delete(statePath);
+                        File.Move(tmp, statePath);
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+        }
+
+        private static string ReadLatestCascadeRunStatus(string dbFile, string convId)
+        {
+            if (string.IsNullOrEmpty(convId) || !File.Exists(dbFile)) return "";
+            try
+            {
+                using (var fs = new FileStream(dbFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                {
+                    long len = fs.Length;
+                    if (len <= 0L) return "";
+                    // Scan entire WAL (usually <2MB) or tail/body of main DB in chunks
+                    int readBytes = (int)Math.Min(len, 12L * 1024L * 1024L);
+                    if (len > readBytes) fs.Seek(len - readBytes, SeekOrigin.Begin);
+                    byte[] buf = new byte[readBytes];
+                    int n = fs.Read(buf, 0, readBytes);
+                    string ascii = Encoding.ASCII.GetString(buf, 0, n);
+
+                    string lastStatus = "";
+                    int searchFrom = 0;
+                    while (true)
+                    {
+                        int idx = ascii.IndexOf(convId, searchFrom, StringComparison.Ordinal);
+                        if (idx < 0) break;
+                        int windowEnd = Math.Min(ascii.Length, idx + 1800);
+                        string window = ascii.Substring(idx, windowEnd - idx);
+                        int stIdx = window.IndexOf("CASCADE_RUN_STATUS_", StringComparison.Ordinal);
+                        if (stIdx >= 0)
+                        {
+                            int end = stIdx + "CASCADE_RUN_STATUS_".Length;
+                            while (end < window.Length && (char.IsUpper(window[end]) || window[end] == '_')) end++;
+                            lastStatus = window.Substring(stIdx, end - stIdx);
+                        }
+                        searchFrom = idx + convId.Length;
+                    }
+                    return lastStatus;
+                }
+            }
+            catch
+            {
+                return "";
+            }
         }
 
         private static void InterpolateInFlightWallClock(Dictionary<string, object> state)
@@ -493,15 +600,15 @@ namespace AntigravityTaskEta
                 int oldRemMax = eta.ContainsKey("etaMaxSec") ? Convert.ToInt32(eta["etaMaxSec"]) : 25;
                 int oldRemPoint = eta.ContainsKey("etaPointSec") ? Convert.ToInt32(eta["etaPointSec"]) : ((oldRemMin + oldRemMax) / 2);
 
-                int liveRemPoint = oldRemPoint > deltaElapsedSec
-                    ? (oldRemPoint - deltaElapsedSec)
-                    : Math.Max(4, (int)Math.Round((deltaElapsedSec - oldRemPoint) * 0.22) + 4);
-                int liveRemMin = oldRemMin > deltaElapsedSec
-                    ? (oldRemMin - deltaElapsedSec)
-                    : Math.Max(3, liveRemPoint - 3);
-                int liveRemMax = oldRemMax > deltaElapsedSec
-                    ? Math.Max(liveRemMin + 3, oldRemMax - deltaElapsedSec)
-                    : Math.Max(liveRemMin + 4, (int)Math.Round(liveRemPoint * 1.10));
+                double diffRem = (double)oldRemPoint - (double)deltaElapsedSec;
+                double tauRem = Math.Max(1.0, oldRemPoint * 0.075);
+                double softRem = 0.5 * (diffRem + Math.Sqrt(diffRem * diffRem + 4.0 * tauRem * tauRem));
+                double tailRem = deltaElapsedSec > oldRemPoint ? (deltaElapsedSec - oldRemPoint) * 0.18 : 0.0;
+                int liveRemPoint = (int)Math.Max(1, Math.Round(softRem + tailRem));
+
+                int halfSpan = Math.Max(1, (oldRemMax - oldRemMin) / 2);
+                int liveRemMin = Math.Max(1, liveRemPoint - halfSpan);
+                int liveRemMax = Math.Max(liveRemMin + 2, liveRemPoint + halfSpan);
 
                 int liveTotalPoint = liveElapsedSec + liveRemPoint;
                 int prevPct = eta.ContainsKey("progressPercent") ? Convert.ToInt32(eta["progressPercent"]) : 2;
@@ -509,7 +616,7 @@ namespace AntigravityTaskEta
                     ? (int)Math.Round((liveElapsedSec / (double)liveTotalPoint) * 100.0)
                     : prevPct;
                 livePct = Math.Max(2, Math.Min(96, livePct));
-                if (status != "retrying" && livePct < prevPct && prevPct < 96)
+                if (livePct < prevPct && prevPct < 96)
                 {
                     livePct = prevPct;
                 }

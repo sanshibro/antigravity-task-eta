@@ -1,0 +1,519 @@
+{
+    "version":  "0.2.5",
+    "scenario3_cancel":  {
+                             "postCancelDriftSec":  0,
+                             "elapsedAtCancelSec":  4,
+                             "elapsed4sAfterCancelSec":  4,
+                             "statusAfterCancel":  "canceled",
+                             "curve":  [
+                                           {
+                                               "wallSec":  1.09,
+                                               "status":  "running",
+                                               "dispPct":  6,
+                                               "dispElapsed":  1
+                                           },
+                                           {
+                                               "wallSec":  2.09,
+                                               "status":  "running",
+                                               "dispPct":  12,
+                                               "dispElapsed":  2
+                                           },
+                                           {
+                                               "wallSec":  3.09,
+                                               "status":  "running",
+                                               "dispPct":  19,
+                                               "dispElapsed":  3
+                                           },
+                                           {
+                                               "wallSec":  4.16,
+                                               "status":  "canceled",
+                                               "dispPct":  25,
+                                               "dispElapsed":  4
+                                           },
+                                           {
+                                               "wallSec":  5.08,
+                                               "status":  "canceled",
+                                               "dispPct":  25,
+                                               "dispElapsed":  4
+                                           },
+                                           {
+                                               "wallSec":  6.08,
+                                               "status":  "canceled",
+                                               "dispPct":  25,
+                                               "dispElapsed":  4
+                                           },
+                                           {
+                                               "wallSec":  7.08,
+                                               "status":  "canceled",
+                                               "dispPct":  25,
+                                               "dispElapsed":  4
+                                           },
+                                           {
+                                               "wallSec":  8.08,
+                                               "status":  "canceled",
+                                               "dispPct":  25,
+                                               "dispElapsed":  4
+                                           }
+                                       ]
+                         },
+    "generatedAt":  "2026-12-20 15:13:20",
+    "scenario2_multistep_retry":  {
+                                      "curve":  [
+                                                    {
+                                                        "predTotal":  24,
+                                                        "wallSec":  1.07,
+                                                        "dispElapsed":  1,
+                                                        "predMax":  26,
+                                                        "predMin":  22,
+                                                        "dispPct":  4,
+                                                        "status":  "running"
+                                                    },
+                                                    {
+                                                        "predTotal":  24,
+                                                        "wallSec":  2.07,
+                                                        "dispElapsed":  2,
+                                                        "predMax":  26,
+                                                        "predMin":  22,
+                                                        "dispPct":  8,
+                                                        "status":  "running"
+                                                    },
+                                                    {
+                                                        "predTotal":  24,
+                                                        "wallSec":  3.07,
+                                                        "dispElapsed":  3,
+                                                        "predMax":  26,
+                                                        "predMin":  22,
+                                                        "dispPct":  12,
+                                                        "status":  "running"
+                                                    },
+                                                    {
+                                                        "predTotal":  23,
+                                                        "wallSec":  4.09,
+                                                        "dispElapsed":  4,
+                                                        "predMax":  25,
+                                                        "predMin":  21,
+                                                        "dispPct":  17,
+                                                        "status":  "running"
+                                                    },
+                                                    {
+                                                        "predTotal":  23,
+                                                        "wallSec":  5.1,
+                                                        "dispElapsed":  5,
+                                                        "predMax":  25,
+                                                        "predMin":  21,
+                                                        "dispPct":  22,
+                                                        "status":  "running"
+                                                    },
+                                                    {
+                                                        "predTotal":  23,
+                                                        "wallSec":  6.1,
+                                                        "dispElapsed":  6,
+                                                        "predMax":  25,
+                                                        "predMin":  21,
+                                                        "dispPct":  26,
+                                                        "status":  "running"
+                                                    },
+                                                    {
+                                                        "predTotal":  23,
+                                                        "wallSec":  7.11,
+                                                        "dispElapsed":  7,
+                                                        "predMax":  25,
+                                                        "predMin":  21,
+                                                        "dispPct":  30,
+                                                        "status":  "running"
+                                                    },
+                                                    {
+                                                        "predTotal":  23,
+                                                        "wallSec":  8.13,
+                                                        "dispElapsed":  8,
+                                                        "predMax":  25,
+                                                        "predMin":  21,
+                                                        "dispPct":  35,
+                                                        "status":  "running"
+                                                    },
+                                                    {
+                                                        "predTotal":  23,
+                                                        "wallSec":  9.09,
+                                                        "dispElapsed":  9,
+                                                        "predMax":  25,
+                                                        "predMin":  21,
+                                                        "dispPct":  39,
+                                                        "status":  "running"
+                                                    },
+                                                    {
+                                                        "predTotal":  23,
+                                                        "wallSec":  10.12,
+                                                        "dispElapsed":  10,
+                                                        "predMax":  25,
+                                                        "predMin":  21,
+                                                        "dispPct":  43,
+                                                        "status":  "running"
+                                                    },
+                                                    {
+                                                        "predTotal":  23,
+                                                        "wallSec":  11.07,
+                                                        "dispElapsed":  11,
+                                                        "predMax":  25,
+                                                        "predMin":  21,
+                                                        "dispPct":  48,
+                                                        "status":  "running"
+                                                    },
+                                                    {
+                                                        "predTotal":  23,
+                                                        "wallSec":  12.12,
+                                                        "dispElapsed":  12,
+                                                        "predMax":  25,
+                                                        "predMin":  21,
+                                                        "dispPct":  52,
+                                                        "status":  "running"
+                                                    },
+                                                    {
+                                                        "predTotal":  23,
+                                                        "wallSec":  13.1,
+                                                        "dispElapsed":  13,
+                                                        "predMax":  25,
+                                                        "predMin":  21,
+                                                        "dispPct":  57,
+                                                        "status":  "running"
+                                                    },
+                                                    {
+                                                        "predTotal":  23,
+                                                        "wallSec":  14.13,
+                                                        "dispElapsed":  14,
+                                                        "predMax":  25,
+                                                        "predMin":  21,
+                                                        "dispPct":  61,
+                                                        "status":  "running"
+                                                    },
+                                                    {
+                                                        "predTotal":  23,
+                                                        "wallSec":  15.15,
+                                                        "dispElapsed":  15,
+                                                        "predMax":  25,
+                                                        "predMin":  21,
+                                                        "dispPct":  65,
+                                                        "status":  "running"
+                                                    },
+                                                    {
+                                                        "predTotal":  27,
+                                                        "wallSec":  16.11,
+                                                        "dispElapsed":  16,
+                                                        "predMax":  34,
+                                                        "predMin":  20,
+                                                        "dispPct":  66,
+                                                        "status":  "retrying"
+                                                    },
+                                                    {
+                                                        "predTotal":  27,
+                                                        "wallSec":  17.11,
+                                                        "dispElapsed":  17,
+                                                        "predMax":  34,
+                                                        "predMin":  20,
+                                                        "dispPct":  66,
+                                                        "status":  "retrying"
+                                                    },
+                                                    {
+                                                        "predTotal":  27,
+                                                        "wallSec":  18.11,
+                                                        "dispElapsed":  18,
+                                                        "predMax":  34,
+                                                        "predMin":  20,
+                                                        "dispPct":  67,
+                                                        "status":  "retrying"
+                                                    },
+                                                    {
+                                                        "predTotal":  24,
+                                                        "wallSec":  19.06,
+                                                        "dispElapsed":  19,
+                                                        "predMax":  26,
+                                                        "predMin":  22,
+                                                        "dispPct":  79,
+                                                        "status":  "running"
+                                                    },
+                                                    {
+                                                        "predTotal":  24,
+                                                        "wallSec":  20.06,
+                                                        "dispElapsed":  20,
+                                                        "predMax":  26,
+                                                        "predMin":  22,
+                                                        "dispPct":  83,
+                                                        "status":  "running"
+                                                    },
+                                                    {
+                                                        "predTotal":  25,
+                                                        "wallSec":  21.08,
+                                                        "dispElapsed":  21,
+                                                        "predMax":  27,
+                                                        "predMin":  23,
+                                                        "dispPct":  84,
+                                                        "status":  "running"
+                                                    },
+                                                    {
+                                                        "predTotal":  25,
+                                                        "wallSec":  22.08,
+                                                        "dispElapsed":  22,
+                                                        "predMax":  27,
+                                                        "predMin":  23,
+                                                        "dispPct":  88,
+                                                        "status":  "running"
+                                                    },
+                                                    {
+                                                        "predTotal":  25,
+                                                        "wallSec":  23.08,
+                                                        "dispElapsed":  23,
+                                                        "predMax":  27,
+                                                        "predMin":  24,
+                                                        "dispPct":  92,
+                                                        "status":  "running"
+                                                    },
+                                                    {
+                                                        "predTotal":  26,
+                                                        "wallSec":  24.11,
+                                                        "dispElapsed":  24,
+                                                        "predMax":  28,
+                                                        "predMin":  25,
+                                                        "dispPct":  92,
+                                                        "status":  "running"
+                                                    },
+                                                    {
+                                                        "predTotal":  26,
+                                                        "wallSec":  25.13,
+                                                        "dispElapsed":  25,
+                                                        "predMax":  28,
+                                                        "predMin":  26,
+                                                        "dispPct":  96,
+                                                        "status":  "running"
+                                                    },
+                                                    {
+                                                        "predTotal":  26,
+                                                        "wallSec":  26.15,
+                                                        "dispElapsed":  26,
+                                                        "predMax":  26,
+                                                        "predMin":  26,
+                                                        "dispPct":  100,
+                                                        "status":  "completed"
+                                                    }
+                                                ],
+                                      "metrics":  {
+                                                      "actualTotal":  26.15,
+                                                      "pctRmse":  4.04,
+                                                      "midTotalErrorPct":  12,
+                                                      "maxFreezeSec":  1,
+                                                      "midPredTotal":  23,
+                                                      "backwardJumps":  0
+                                                  },
+                                      "finalStatus":  "completed"
+                                  },
+    "scenario4_hard_abort_wal":  {
+                                     "curve":  [
+                                                   {
+                                                       "wallSec":  1.1,
+                                                       "status":  "running",
+                                                       "dispPct":  6,
+                                                       "dispElapsed":  1
+                                                   },
+                                                   {
+                                                       "wallSec":  2.1,
+                                                       "status":  "running",
+                                                       "dispPct":  12,
+                                                       "dispElapsed":  2
+                                                   },
+                                                   {
+                                                       "wallSec":  3.11,
+                                                       "status":  "running",
+                                                       "dispPct":  19,
+                                                       "dispElapsed":  3
+                                                   },
+                                                   {
+                                                       "wallSec":  4.11,
+                                                       "status":  "canceled",
+                                                       "dispPct":  25,
+                                                       "dispElapsed":  4
+                                                   },
+                                                   {
+                                                       "wallSec":  5.1,
+                                                       "status":  "canceled",
+                                                       "dispPct":  25,
+                                                       "dispElapsed":  4
+                                                   },
+                                                   {
+                                                       "wallSec":  6.1,
+                                                       "status":  "canceled",
+                                                       "dispPct":  25,
+                                                       "dispElapsed":  4
+                                                   },
+                                                   {
+                                                       "wallSec":  7.1,
+                                                       "status":  "canceled",
+                                                       "dispPct":  25,
+                                                       "dispElapsed":  4
+                                                   },
+                                                   {
+                                                       "wallSec":  8.1,
+                                                       "status":  "canceled",
+                                                       "dispPct":  25,
+                                                       "dispElapsed":  4
+                                                   }
+                                               ],
+                                     "postAbortDriftSec":  0,
+                                     "elapsedAtAbortSec":  4,
+                                     "elapsed4sAfterAbortSec":  4,
+                                     "statusAfterAbort":  "canceled"
+                                 },
+    "scenario1_qa":  {
+                         "curve":  [
+                                       {
+                                           "predTotal":  16,
+                                           "wallSec":  1.13,
+                                           "dispElapsed":  1,
+                                           "predMax":  17,
+                                           "predMin":  15,
+                                           "dispPct":  6,
+                                           "status":  "running"
+                                       },
+                                       {
+                                           "predTotal":  16,
+                                           "wallSec":  2.08,
+                                           "dispElapsed":  2,
+                                           "predMax":  17,
+                                           "predMin":  15,
+                                           "dispPct":  12,
+                                           "status":  "running"
+                                       },
+                                       {
+                                           "predTotal":  16,
+                                           "wallSec":  3.08,
+                                           "dispElapsed":  3,
+                                           "predMax":  17,
+                                           "predMin":  15,
+                                           "dispPct":  19,
+                                           "status":  "running"
+                                       },
+                                       {
+                                           "predTotal":  16,
+                                           "wallSec":  4.1,
+                                           "dispElapsed":  4,
+                                           "predMax":  17,
+                                           "predMin":  15,
+                                           "dispPct":  25,
+                                           "status":  "running"
+                                       },
+                                       {
+                                           "predTotal":  16,
+                                           "wallSec":  5.11,
+                                           "dispElapsed":  5,
+                                           "predMax":  17,
+                                           "predMin":  15,
+                                           "dispPct":  31,
+                                           "status":  "running"
+                                       },
+                                       {
+                                           "predTotal":  16,
+                                           "wallSec":  6.13,
+                                           "dispElapsed":  6,
+                                           "predMax":  17,
+                                           "predMin":  15,
+                                           "dispPct":  38,
+                                           "status":  "running"
+                                       },
+                                       {
+                                           "predTotal":  16,
+                                           "wallSec":  7.08,
+                                           "dispElapsed":  7,
+                                           "predMax":  17,
+                                           "predMin":  15,
+                                           "dispPct":  44,
+                                           "status":  "running"
+                                       },
+                                       {
+                                           "predTotal":  16,
+                                           "wallSec":  8.12,
+                                           "dispElapsed":  8,
+                                           "predMax":  17,
+                                           "predMin":  15,
+                                           "dispPct":  50,
+                                           "status":  "running"
+                                       },
+                                       {
+                                           "predTotal":  16,
+                                           "wallSec":  9.15,
+                                           "dispElapsed":  9,
+                                           "predMax":  17,
+                                           "predMin":  15,
+                                           "dispPct":  56,
+                                           "status":  "running"
+                                       },
+                                       {
+                                           "predTotal":  16,
+                                           "wallSec":  10.12,
+                                           "dispElapsed":  10,
+                                           "predMax":  17,
+                                           "predMin":  15,
+                                           "dispPct":  62,
+                                           "status":  "running"
+                                       },
+                                       {
+                                           "predTotal":  16,
+                                           "wallSec":  11.1,
+                                           "dispElapsed":  11,
+                                           "predMax":  17,
+                                           "predMin":  15,
+                                           "dispPct":  69,
+                                           "status":  "running"
+                                       },
+                                       {
+                                           "predTotal":  16,
+                                           "wallSec":  12.13,
+                                           "dispElapsed":  12,
+                                           "predMax":  17,
+                                           "predMin":  15,
+                                           "dispPct":  75,
+                                           "status":  "running"
+                                       },
+                                       {
+                                           "predTotal":  16,
+                                           "wallSec":  13.09,
+                                           "dispElapsed":  13,
+                                           "predMax":  17,
+                                           "predMin":  15,
+                                           "dispPct":  81,
+                                           "status":  "running"
+                                       },
+                                       {
+                                           "predTotal":  17,
+                                           "wallSec":  14.1,
+                                           "dispElapsed":  14,
+                                           "predMax":  18,
+                                           "predMin":  16,
+                                           "dispPct":  82,
+                                           "status":  "running"
+                                       },
+                                       {
+                                           "predTotal":  17,
+                                           "wallSec":  15.12,
+                                           "dispElapsed":  15,
+                                           "predMax":  18,
+                                           "predMin":  16,
+                                           "dispPct":  88,
+                                           "status":  "running"
+                                       },
+                                       {
+                                           "predTotal":  16,
+                                           "wallSec":  16.2,
+                                           "dispElapsed":  16,
+                                           "predMax":  16,
+                                           "predMin":  16,
+                                           "dispPct":  100,
+                                           "status":  "completed"
+                                       }
+                                   ],
+                         "metrics":  {
+                                         "actualTotal":  16.2,
+                                         "pctRmse":  1.88,
+                                         "midTotalErrorPct":  1.2,
+                                         "maxFreezeSec":  0,
+                                         "midPredTotal":  16,
+                                         "backwardJumps":  0
+                                     }
+                     }
+}

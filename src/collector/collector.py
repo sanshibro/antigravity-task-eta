@@ -126,7 +126,10 @@ def inspect_tool_for_explicit_target(state: dict, tool_name: str, args: dict) ->
         notif = int(args.get("NotificationTimeoutSeconds", 0) or 0)
         if cand == 0 and 180 <= notif <= 86400:
             cand = notif
+        if cand > 0 or bool(args.get("IsDaemon", False)):
+            state["launchedBackgroundJob"] = True
     elif tool_name == "schedule":
+        state["launchedBackgroundJob"] = True
         dur = int(args.get("DurationSeconds", 0) or 0)
         if 120 <= dur <= 86400:
             cand = max(cand, dur)
@@ -142,9 +145,16 @@ def inspect_tool_for_explicit_target(state: dict, tool_name: str, args: dict) ->
         state["explicitTargetSource"] = tool_name
 
 
-def has_unfinished_steps(state: dict) -> bool:
+def has_explicit_steps(state: dict) -> bool:
     steps = state.get("steps") or []
-    return any(isinstance(s, dict) and s.get("status") not in ("done", "skipped") for s in steps)
+    return any(isinstance(s, dict) and not s.get("isAutoStage", False) for s in steps)
+
+
+def has_unfinished_steps(state: dict) -> bool:
+    if not has_explicit_steps(state):
+        return False
+    steps = state.get("steps") or []
+    return any(isinstance(s, dict) and not s.get("isAutoStage", False) and s.get("status") not in ("done", "skipped") for s in steps)
 
 
 def should_start_new_mission(state: dict, new_input: str) -> bool:
@@ -293,7 +303,7 @@ def recompute_eta(state: dict, ewma: dict, ts: int) -> None:
         return
 
     steps = state.get("steps") or []
-    if steps:
+    if steps and has_explicit_steps(state):
         comp_actual, comp_expected, done_cnt = 0.0, 0.0, 0
         total_cnt = len(steps)
         for s in steps:
@@ -304,7 +314,8 @@ def recompute_eta(state: dict, ewma: dict, ts: int) -> None:
                     comp_actual += d_sec
                     comp_expected += category_prior_mean(s.get("category", "default"), ewma)
 
-        velocity = max(0.5, min(2.5, comp_actual / comp_expected)) if (comp_expected > 5.0 and comp_actual > 1.0) else 1.0
+        raw_vel = (comp_actual / comp_expected) if (comp_expected > 5.0 and comp_actual > 1.0) else 1.0
+        velocity = max(0.6, min(1.85, 0.55 * raw_vel + 0.45))
         rem_mean, rem_p80, w_done, w_total, raw_sum = 0.0, 0.0, 0.0, 0.0, 0.0
         active_title, active_cat, active_sub, active_loc, active_exp = "", "", "", 0, 0
 
@@ -313,8 +324,8 @@ def recompute_eta(state: dict, ewma: dict, ts: int) -> None:
             raw_p = category_prior_mean(s.get("category", "default"), ewma)
             raw_sum += raw_p
             p_mean = raw_p * velocity
-            p_p80 = p_mean * 1.85
-            exp_int = max(5, round(p_mean))
+            p_p80 = p_mean * 1.45
+            exp_int = max(3, round(p_mean))
             s["expectedSec"] = exp_int
             w_total += p_mean
             if st in ("done", "skipped"):
@@ -329,34 +340,43 @@ def recompute_eta(state: dict, ewma: dict, ts: int) -> None:
                     active_sub = s.get("currentSubPhase", "执行中")
                     active_loc = round(st_elap)
                     active_exp = exp_int
-                cur_rem = (p_mean - st_elap) if st_elap < p_mean else max(8.0, min(60.0, st_elap * 0.35))
+                s_diff = p_mean - st_elap
+                s_tau = max(1.0, p_mean * 0.10)
+                s_soft = 0.5 * (s_diff + (s_diff * s_diff + 4.0 * s_tau * s_tau) ** 0.5)
+                s_tail = min(45.0, (st_elap - p_mean) * 0.22) if st_elap > p_mean else 0.0
+                cur_rem = max(1.0, s_soft + s_tail)
                 rem_mean += cur_rem
-                rem_p80 += max(cur_rem * 1.6, p_p80 - st_elap * 0.5)
-                w_done += min(p_mean * 0.88, st_elap)
+                rem_p80 += max(cur_rem * 1.35, p_p80 - st_elap * 0.5)
+                w_done += min(p_mean * 0.92, st_elap)
             else:
                 rem_mean += p_mean
                 rem_p80 += p_p80
 
-        rem_mean += 20.0 * consec_err
-        rem_p80 += 45.0 * consec_err
+        if consec_err > 0:
+            retry_add = max(4.0, min(20.0, (active_exp or 16.0) * 0.55))
+            rem_mean += retry_add * consec_err
+            rem_p80 += retry_add * 1.8 * consec_err
         step_pct = max(5, min(95, round((w_done / max(0.1, w_total)) * 100)))
 
         if exp_target > 0:
-            update_baseline(state, round(exp_target * 0.92), round(exp_target * 1.12), 3, "explicit_target")
+            update_baseline(state, round(exp_target * 0.96), round(exp_target * 1.06), 3, "explicit_target")
             t_rem = (exp_target - elapsed_sec) if elapsed_sec < exp_target else max(15.0, (elapsed_sec - exp_target) * 0.15)
             if t_rem > rem_mean:
                 rem_mean = t_rem
-                rem_p80 = max(rem_p80, t_rem * 1.15 + consec_err * 45.0)
         else:
-            update_baseline(state, max(10, round(raw_sum * 0.85)), max(20, round(raw_sum * 1.85)), 2, "steps")
+            update_baseline(state, max(10, round(raw_sum * 0.89)), max(16, round(raw_sum * 1.14)), 2, "steps")
 
-        eta_min = max(5, round(rem_mean * (0.94 if exp_target > 0 else 0.85)))
-        eta_max = max(eta_min + 5, round(rem_p80))
+        rem_point = max(1, round(rem_mean))
+        half_low = min(90, max(1, round(rem_mean * (0.03 if exp_target > 0 else 0.06))))
+        half_high = min(120, max(2, round(rem_mean * (0.045 if exp_target > 0 else 0.075) + consec_err * 10.0)))
+        eta_min = max(1, rem_point - half_low)
+        eta_max = max(eta_min + 2, rem_point + half_high)
+        tot_point = elap_int + rem_point
         tot_min, tot_max = elap_int + eta_min, elap_int + eta_max
-        final_pct = step_pct
-        if exp_target > 0:
-            time_pct = round((elapsed_sec / max(1.0, elapsed_sec + rem_mean)) * 100)
-            final_pct = max(5, min(96, round(0.68 * time_pct + 0.32 * step_pct)))
+        final_pct = max(2, min(96, round((elapsed_sec / max(1.0, tot_point)) * 100)))
+        prev_pct = int((state.get("eta") or {}).get("progressPercent", 0))
+        if prev_pct < 100 and final_pct < prev_pct and prev_pct < 96:
+            final_pct = prev_pct
 
         phase = f"{min(total_cnt, done_cnt + 1)}/{total_cnt} · {active_title}" if active_title else f"已完成 {done_cnt}/{total_cnt} 步"
         local_sum = f"{active_cat} · {active_sub} · 本步已用 {format_duration(active_loc)} / 预计 ~{format_duration(active_exp)}" if active_title else f"已完成 {done_cnt}/{total_cnt} 个阶段"
@@ -364,8 +384,10 @@ def recompute_eta(state: dict, ewma: dict, ts: int) -> None:
             "progressPercent": final_pct,
             "stepProgressPercent": step_pct,
             "elapsedSec": elap_int,
+            "etaPointSec": rem_point,
             "etaMinSec": eta_min,
             "etaMaxSec": eta_max,
+            "totalPointSec": tot_point,
             "totalMinSec": tot_min,
             "totalMaxSec": tot_max,
             "initialTotalMinSec": int(state.get("initialTotalMinSec", tot_min)),
@@ -384,32 +406,51 @@ def recompute_eta(state: dict, ewma: dict, ts: int) -> None:
         return
 
     model_name = state.get("modelName", "auto")
-    exp_turn = float(exp_target) if exp_target > 0 else float(ewma.get(f"turn_total:{model_name}", 75.0))
-    rem_mean = (exp_turn - elapsed_sec) if elapsed_sec < exp_turn * 0.88 else max(12.0, elapsed_sec * (0.15 if exp_target > 0 else 0.4))
-    rem_p80 = (rem_mean * 1.15 if exp_target > 0 else rem_mean * 1.9) + consec_err * 35.0
-    if exp_target > 0:
-        update_baseline(state, round(exp_target * 0.92), round(exp_target * 1.12), 3, "explicit_target")
-    else:
-        update_baseline(state, max(15, round(exp_turn * 0.8)), max(30, round(exp_turn * 1.85)), 1, "unstructured")
+    prompt_low = str(state.get("lastUserInput", "")).lower()
+    has_code_tools = any(t in ("edit_file", "write_file", "run_command") for t in (state.get("recentTools") or []))
+    has_read_tools = int(state.get("toolCallCount", 0)) > 0
+    archetype = "code_build" if (has_code_tools or any(k in prompt_low for k in ("修改", "修复", "开发", "实现", "编译", "构建", "推送", "fix", "implement", "build", "deploy"))) else ("inspect_audit" if has_read_tools else "qa_plan")
+    arch_default = 148.0 if archetype == "code_build" else (78.0 if archetype == "inspect_audit" else 56.0)
+    exp_turn = float(exp_target) if exp_target > 0 else float(ewma.get(f"turn_{archetype}:{model_name}", arch_default))
+    diff = exp_turn - elapsed_sec
+    tau = max(6.0, exp_turn * 0.035) if exp_target > 0 else max(1.2, exp_turn * 0.075)
+    soft_rem = 0.5 * (diff + (diff * diff + 4.0 * tau * tau) ** 0.5)
+    tail = (elapsed_sec - exp_turn) * (0.10 if exp_target > 0 else 0.22) if elapsed_sec > exp_turn else 0.0
+    err_add = max(5.0, min(20.0, exp_turn * 0.28)) * consec_err if consec_err > 0 else 0.0
+    rem_mean = max(1.0, soft_rem + tail + err_add)
 
-    pct = max(6, min(92, round((elapsed_sec / max(1.0, elapsed_sec + rem_mean)) * 100)))
-    eta_min = max(5, round(rem_mean * (0.94 if exp_target > 0 else 0.8)))
-    eta_max = max(eta_min + 5, round(rem_p80))
+    if exp_target > 0:
+        update_baseline(state, round(exp_target * 0.96), round(exp_target * 1.05), 3, "explicit_target")
+    else:
+        update_baseline(state, max(8, round(exp_turn * 0.93)), max(14, round(exp_turn * 1.08)), 1, archetype)
+
+    rem_point = max(1, round(rem_mean))
+    half_low = min(75, max(1, round(rem_mean * (0.03 if exp_target > 0 else 0.06))))
+    half_high = min(90, max(2, round(rem_mean * (0.045 if exp_target > 0 else 0.075) + consec_err * 10.0)))
+    eta_min = max(1, rem_point - half_low)
+    eta_max = max(eta_min + 2, rem_point + half_high)
+    tot_point = elap_int + rem_point
     tot_min, tot_max = elap_int + eta_min, elap_int + eta_max
+    pct = max(2, min(95, round((elapsed_sec / max(1.0, tot_point)) * 100)))
+    prev_fb_pct = int((state.get("eta") or {}).get("progressPercent", 0))
+    if prev_fb_pct < 100 and pct < prev_fb_pct and prev_fb_pct < 95:
+        pct = prev_fb_pct
     state["eta"] = {
         "progressPercent": pct,
         "elapsedSec": elap_int,
+        "etaPointSec": rem_point,
         "etaMinSec": eta_min,
         "etaMaxSec": eta_max,
+        "totalPointSec": tot_point,
         "totalMinSec": tot_min,
         "totalMaxSec": tot_max,
         "initialTotalMinSec": int(state.get("initialTotalMinSec", tot_min)),
         "initialTotalMaxSec": int(state.get("initialTotalMaxSec", tot_max)),
-        "baselineSource": state.get("baselineSource", "unstructured"),
+        "baselineSource": state.get("baselineSource", archetype),
         "explicitTargetSec": exp_target,
-        "confidence": "medium" if exp_target > 0 else "low",
+        "confidence": "medium",
         "mode": "target_anchored_survival" if exp_target > 0 else "trajectory_survival",
-        "phaseLabel": "动态轨迹估算中",
+        "phaseLabel": "规划与推理期" if archetype == "qa_plan" else "动态轨迹估算中",
         "localStageSummary": "当前动作: " + str(state.get("currentActivity", "执行中")),
         "progressBar": render_bar(pct),
     }
@@ -602,19 +643,36 @@ def main() -> int:
             recompute_eta(state, ewma, ts)
 
         elif evt == "Stop":
+            reason = str(payload.get("terminationReason", "NO_TOOL_CALL"))
             fully_idle = bool(payload.get("fullyIdle", True))
-            state["backgroundActive"] = not fully_idle
-            if not fully_idle:
+            launched_bg = bool(state.get("launchedBackgroundJob", False))
+            state["terminationReason"] = reason
+            state["currentInvocationStartMs"] = 0
+            state["currentToolStartMs"] = 0
+            state["inFlightTools"] = {}
+
+            if reason in ("USER_CANCELED", "ERROR") or reason.startswith("MAX_"):
+                state["backgroundActive"] = False
+                state["launchedBackgroundJob"] = False
+                state["status"] = "canceled" if reason == "USER_CANCELED" else "stopped_error"
+                state["currentActivity"] = "已由用户手动停止" if reason == "USER_CANCELED" else f"异常终止: {reason}"
+            elif not fully_idle and launched_bg:
+                state["backgroundActive"] = True
                 state["status"] = "background_running"
                 state["currentActivity"] = "后台任务 / 定时巡检持续运行中"
             elif has_unfinished_steps(state):
+                state["backgroundActive"] = False
                 state["status"] = "paused_unfinished"
                 state["currentActivity"] = "阶段暂停（等待下一步指令）"
             else:
+                state["backgroundActive"] = False
+                state["launchedBackgroundJob"] = False
                 state["status"] = "completed"
                 state["currentActivity"] = "整场任务已完成"
                 if int(state.get("explicitTargetSec", 0)) == 0:
-                    update_ewma(ewma, f"turn_total:{model_name}", max(1.0, int(state.get("activeElapsedMs", 1000)) / 1000.0))
+                    has_code = any(t in ("edit_file", "write_file", "run_command") for t in (state.get("recentTools") or []))
+                    done_arch = "code_build" if (has_code or has_explicit_steps(state)) else ("inspect_audit" if int(state.get("toolCallCount", 0)) > 0 else "qa_plan")
+                    update_ewma(ewma, f"turn_{done_arch}:{model_name}", max(1.0, int(state.get("activeElapsedMs", 1000)) / 1000.0))
             recompute_eta(state, ewma, ts)
             out = {"decision": "stop"}
 

@@ -54,12 +54,62 @@ def resolve_conv_id(data_dir: Path, requested: str) -> str:
     return "default"
 
 
+def interpolate_in_flight(state: dict) -> dict:
+    status = str(state.get("status", ""))
+    if status not in ("running", "retrying", "background_running"):
+        return state
+    updated_at = int(state.get("updatedAtMs", 0) or 0)
+    if updated_at <= 0:
+        return state
+    now = int(time.time() * 1000)
+    in_flight = max(0, now - updated_at)
+    if in_flight <= 0 or in_flight > 14_400_000:
+        return state
+
+    live_active = int(state.get("activeElapsedMs", 0) or 0) + in_flight
+    state["activeElapsedMs"] = live_active
+    eta = state.get("eta")
+    if isinstance(eta, dict):
+        live_elap = round(live_active / 1000.0)
+        prev_elap = int(eta.get("elapsedSec", live_elap) or live_elap)
+        delta_s = max(0, live_elap - prev_elap)
+        old_min = int(eta.get("etaMinSec", 10) or 10)
+        old_max = int(eta.get("etaMaxSec", 18) or 18)
+        old_pt = int(eta.get("etaPointSec", (old_min + old_max) // 2) or 12)
+        diff_rem = float(old_pt - delta_s)
+        tau_rem = max(1.0, old_pt * 0.075)
+        soft_rem = 0.5 * (diff_rem + (diff_rem * diff_rem + 4.0 * tau_rem * tau_rem) ** 0.5)
+        tail_rem = (delta_s - old_pt) * 0.18 if delta_s > old_pt else 0.0
+        live_rem = max(1, round(soft_rem + tail_rem))
+        half_span = max(1, (old_max - old_min) // 2)
+        rem_min = max(1, live_rem - half_span)
+        rem_max = max(rem_min + 2, live_rem + half_span)
+        tot_pt = live_elap + live_rem
+        prev_pct = int(eta.get("progressPercent", 2) or 2)
+        live_pct = max(2, min(96, round((live_elap / max(1, tot_pt)) * 100)))
+        if live_pct < prev_pct and prev_pct < 96:
+            live_pct = prev_pct
+        filled = max(0, min(16, round((live_pct / 100.0) * 16)))
+        eta.update({
+            "progressPercent": live_pct,
+            "progressBar": ("█" * filled) + ("░" * (16 - filled)),
+            "elapsedSec": live_elap,
+            "etaPointSec": live_rem,
+            "etaMinSec": rem_min,
+            "etaMaxSec": rem_max,
+            "totalPointSec": tot_pt,
+            "totalMinSec": live_elap + rem_min,
+            "totalMaxSec": live_elap + rem_max,
+        })
+    return state
+
+
 def load_state(data_dir: Path, requested: str) -> dict:
     cid = resolve_conv_id(data_dir, requested)
     p = data_dir / "state" / f"{cid}.json"
     if p.exists():
         try:
-            return json.loads(p.read_text(encoding="utf-8"))
+            return interpolate_in_flight(json.loads(p.read_text(encoding="utf-8")))
         except Exception:
             pass
     return {
@@ -86,7 +136,7 @@ def handle_request(method: str, params: dict, plugin_root: Path, data_dir: Path)
         return {
             "protocolVersion": "2025-03-26",
             "capabilities": {"tools": {}, "resources": {}},
-            "serverInfo": {"name": "antigravity-task-eta", "version": "0.1.0"},
+            "serverInfo": {"name": "antigravity-task-eta", "version": "0.2.5"},
         }
     if method == "ping":
         return {}
@@ -154,6 +204,13 @@ def handle_request(method: str, params: dict, plugin_root: Path, data_dir: Path)
         args = (params or {}).get("arguments") or {}
         if name in ("open_task_eta", "eta_get_live_state"):
             st = load_state(data_dir, str(args.get("conversationId", "")))
+            html_path = plugin_root / "src" / "ui" / "app.html"
+            if html_path.exists():
+                disk_ver = str(html_path.stat().st_mtime_ns)
+                st["_uiVersion"] = disk_ver
+                client_ver = str(args.get("clientUiVersion", ""))
+                if client_ver and client_ver != disk_ver:
+                    st["_hotReloadHtml"] = html_path.read_text(encoding="utf-8")
             eta = st.get("eta", {})
             summary = f"Progress: [{eta.get('progressBar', '')}] {eta.get('progressPercent', 0)}% | ETA: ~{eta.get('etaMinSec', 0)}s - {eta.get('etaMaxSec', 0)}s"
             return {"content": [{"type": "text", "text": summary}], "structuredContent": st}

@@ -399,16 +399,18 @@
       const statusLabel = document.getElementById("statusLabel");
       const fill = document.getElementById("progressFill");
 
-      const visualClass = status === "completed" ? "completed" : (status === "retrying" ? "retrying" : "");
+      const visualClass = status === "completed" ? "completed" : ((status === "retrying" || status === "canceled" || status === "stopped_error") ? "retrying" : "");
       badge.className = "status-badge " + visualClass;
-      fill.className = "progress-fill " + visualClass;
+      fill.className = "progress-fill " + ((status === "completed" || status === "canceled" || status === "paused_unfinished") ? "completed" : visualClass);
       fill.style.width = pct + "%";
       document.getElementById("pctBig").textContent = pct + "%";
 
       const statusTextMap = {
         running: "整场任务执行中",
         background_running: "后台长任务 / 巡检运行中",
-        paused_unfinished: "阶段暂停 (待继续)",
+        paused_unfinished: "阶段已暂停 (计时已停)",
+        canceled: "⏹ 已手动停止 (计时已冻结)",
+        stopped_error: "⚠ 异常中断 (计时已冻结)",
         retrying: "错误修复重试修正中",
         completed: "整场任务已完成"
       };
@@ -439,7 +441,9 @@
 
       document.getElementById("remVal").textContent = status === "completed"
         ? "0s (已收尾)"
-        : ("约 " + formatSec(remPoint) + " (" + formatSec(remMin) + "–" + formatSec(remMax) + ")");
+        : ((status === "canceled" || status === "stopped_error" || status === "paused_unfinished")
+          ? "已停止计时"
+          : ("约 " + formatSec(remPoint) + " (" + formatSec(remMin) + "–" + formatSec(remMax) + ")"));
 
       const confMap = { high: "高", medium: "中", low: "低" };
       const vel = eta.velocityFactor ? (" · v=" + eta.velocityFactor + "x") : "";
