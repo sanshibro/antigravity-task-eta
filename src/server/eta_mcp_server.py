@@ -170,6 +170,26 @@ def build_concurrent_overview(data_dir: Path) -> tuple[list[dict], int]:
     return (active_items + done_items)[:8], len(active_items)
 
 
+def load_ml_summary(data_dir: Path) -> dict:
+    ml_path = data_dir / "history" / "ml_model.json"
+    if ml_path.exists():
+        try:
+            ml = json.loads(ml_path.read_text(encoding="utf-8"))
+            p_cnt = int(ml.get("promptSampleCount", 0) or 0)
+            return {
+                "enabled": p_cnt >= 5,
+                "algorithm": str(ml.get("algorithm", "Log-Bayesian Ridge RLS")),
+                "promptSampleCount": p_cnt,
+                "stepsSampleCount": int(ml.get("stepsSampleCount", 0) or 0),
+                "dynamicSampleCount": int(ml.get("dynamicSampleCount", 0) or 0),
+                "onlineUpdatesCount": int(ml.get("onlineUpdatesCount", 0) or 0),
+                "cvSummary": ml.get("cvSummary"),
+            }
+        except Exception:
+            pass
+    return {"enabled": False, "promptSampleCount": 0, "stepsSampleCount": 0, "dynamicSampleCount": 0, "onlineUpdatesCount": 0}
+
+
 def load_accuracy_ledger(data_dir: Path) -> dict:
     ewma_path = data_dir / "history" / "ewma.json"
     learned = 0
@@ -256,7 +276,7 @@ def handle_request(method: str, params: dict, plugin_root: Path, data_dir: Path)
         return {
             "protocolVersion": "2025-03-26",
             "capabilities": {"tools": {}, "resources": {}},
-            "serverInfo": {"name": "antigravity-task-eta", "version": "0.3.0"},
+            "serverInfo": {"name": "antigravity-task-eta", "version": "0.4.0"},
         }
     if method == "ping":
         return {}
@@ -334,6 +354,7 @@ def handle_request(method: str, params: dict, plugin_root: Path, data_dir: Path)
             st["_concurrentTasks"] = concurrent
             st["_activeTaskCount"] = active_cnt
             st["_accuracyLedger"] = load_accuracy_ledger(data_dir)
+            st["_mlSummary"] = load_ml_summary(data_dir)
             html_path = plugin_root / "src" / "ui" / "app.html"
             if html_path.exists():
                 disk_ver = str(html_path.stat().st_mtime_ns)

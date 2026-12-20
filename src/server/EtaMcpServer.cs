@@ -122,7 +122,7 @@ namespace AntigravityTaskEta
                         "serverInfo", new Dictionary<string, object>
                         {
                             { "name", "antigravity-task-eta" },
-                            { "version", "0.3.0" }
+                            { "version", "0.4.0" }
                         }
                     }
                 };
@@ -293,6 +293,7 @@ namespace AntigravityTaskEta
                     state["_concurrentTasks"] = concurrentTasks;
                     state["_activeTaskCount"] = activeTaskCount;
                     state["_accuracyLedger"] = LoadAccuracyLedgerSummary(dataDir, serializer);
+                    state["_mlSummary"] = LoadMlModelSummary(dataDir, serializer);
 
                     // Attach live UI file version & optional hot-reload HTML bundle so open tabs self-upgrade automatically!
                     string htmlPath = Path.Combine(pluginRoot, "src", "ui", "app.html");
@@ -500,6 +501,44 @@ namespace AntigravityTaskEta
                 result.Add(r);
             }
             return result;
+        }
+
+        private static Dictionary<string, object> LoadMlModelSummary(string dataDir, JavaScriptSerializer serializer)
+        {
+            string mlPath = Path.Combine(dataDir, "history", "ml_model.json");
+            if (File.Exists(mlPath))
+            {
+                try
+                {
+                    var ml = serializer.Deserialize<Dictionary<string, object>>(File.ReadAllText(mlPath, Encoding.UTF8));
+                    if (ml != null)
+                    {
+                        int pCnt = ml.ContainsKey("promptSampleCount") && ml["promptSampleCount"] != null ? Convert.ToInt32(ml["promptSampleCount"]) : 0;
+                        int sCnt = ml.ContainsKey("stepsSampleCount") && ml["stepsSampleCount"] != null ? Convert.ToInt32(ml["stepsSampleCount"]) : 0;
+                        int dCnt = ml.ContainsKey("dynamicSampleCount") && ml["dynamicSampleCount"] != null ? Convert.ToInt32(ml["dynamicSampleCount"]) : 0;
+                        int oCnt = ml.ContainsKey("onlineUpdatesCount") && ml["onlineUpdatesCount"] != null ? Convert.ToInt32(ml["onlineUpdatesCount"]) : 0;
+                        return new Dictionary<string, object>
+                        {
+                            { "enabled", pCnt >= 5 },
+                            { "algorithm", ml.ContainsKey("algorithm") ? ml["algorithm"] : "Log-Bayesian Ridge RLS" },
+                            { "promptSampleCount", pCnt },
+                            { "stepsSampleCount", sCnt },
+                            { "dynamicSampleCount", dCnt },
+                            { "onlineUpdatesCount", oCnt },
+                            { "cvSummary", ml.ContainsKey("cvSummary") ? ml["cvSummary"] : null }
+                        };
+                    }
+                }
+                catch { }
+            }
+            return new Dictionary<string, object>
+            {
+                { "enabled", false },
+                { "promptSampleCount", 0 },
+                { "stepsSampleCount", 0 },
+                { "dynamicSampleCount", 0 },
+                { "onlineUpdatesCount", 0 }
+            };
         }
 
         private static Dictionary<string, object> LoadAccuracyLedgerSummary(string dataDir, JavaScriptSerializer serializer)

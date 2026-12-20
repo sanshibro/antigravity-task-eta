@@ -5,18 +5,19 @@
 <h1 align="center">antigravity-task-eta</h1>
 
 <p align="center">
-  <strong>Google Antigravity 实时任务进度条、多任务并发监控与动态剩余时间（ETA）估算插件</strong><br/>
-  1Hz Softplus 平滑估算 · 多会话并发实时看板 · 零 Token 对话流进度条 · 历史准确率自学习账本
+  <strong>Google Antigravity 实时任务进度条、多任务并发监控与在线监督学习（ETA）估算插件</strong><br/>
+  三阶段贝叶斯岭回归 (RLS) + 保形区间 · 1Hz Softplus 平滑曲线 · 多会话并发实时看板 · 零 Token 对话流进度条
 </p>
 
 <p align="center">
   <a href="./README.md"><strong>🇨🇳 简体中文</strong></a> ·
   <a href="./README.en.md"><strong>🇺🇸 English</strong></a> ·
-  <a href="./reports/REALTIME_TEST_REPORT.md"><strong>📊 1Hz 物理墙钟实测报告 (v0.2.5 / v0.3.0)</strong></a>
+  <a href="./reports/SUPERVISED_ML_REPORT.md"><strong>🧠 监督学习 5 折回测报告 (v0.4.0)</strong></a> ·
+  <a href="./reports/REALTIME_TEST_REPORT.md"><strong>📊 1Hz 物理墙钟实测报告</strong></a>
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.3.0-38bdf8?style=flat-square" alt="Version 0.3.0" />
+  <img src="https://img.shields.io/badge/version-0.4.0-38bdf8?style=flat-square" alt="Version 0.4.0" />
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-34d399?style=flat-square" alt="Platform" />
   <img src="https://img.shields.io/badge/token%20overhead-0%20tokens-a78bfa?style=flat-square" alt="Zero Token" />
   <img src="https://img.shields.io/badge/license-MIT-fbbf24?style=flat-square" alt="MIT License" />
@@ -24,7 +25,14 @@
 
 ---
 
-## ✨ 核心特性（`v0.3.0`）
+## ✨ 核心特性（`v0.4.0`）
+
+### 0. 零外部依赖在线监督学习引擎（Log-Space Bayesian Huber-Ridge + RLS + Conformal）
+- **三阶段联合监督回归（无需安装 Python / PyTorch / scikit-learn，原生 C# `<0.15ms` 推理与增量矩阵更新）**：
+  - **Model A（`t=0s` 初始指令与上下文回归）**：联合建模工作区 EWMA 锚点、Prompt 长度、多模态附件、长会话上下文深度、本会话耗时惯性 `convEwmaSec`、模型档位、短确认指令（如“开始/继续”）、纯问答与文档/代码/重负载特征。
+  - **Model B（`update_steps` 结构化步骤组合回归）**：按 5 类步骤结构占比与领域特征动态校准各步预计耗时，解决轻量文档/PDF 生成被重度代码编译高估的问题。
+  - **Model C（执行中途动态剩余时间回归）**：基于实时工具调用密度、长尾已运行风险比、“代码已改待验证 vs 验证已过收尾”状态实时修正剩余耗时。在 558 场真实任务（1,757 个中途检查点）的 Group-5-Fold 交叉验证中，**中途动态剩余中位误差降低 `30.3%`（`110.1s → 76.7s`），规划后总耗时中位误差降低 `13.5%`**。
+- **一键本机历史会话离线预训练 + 每次完成自动在线 RLS 更新**：支持运行 `scripts/train-supervised-model.ps1` 在 `<1s` 内从本机历史 `transcript.jsonl` 完成个性化预训练，并在侧边栏实时展示当前任务的 **耗时特征归因**。
 
 ### 1. 多任务并发实时监控与零闪烁切换（Multi-Task Concurrent Monitor）
 - **并行进度同屏可见**：同时开启多个对话窗口或后台子代理任务时，侧边栏顶部自动展开 **⚡ 多任务并发监控** 卡片，以 **1Hz（每秒）** 同步刷新所有并行任务的迷你进度条、已用时间与预计剩余耗时。
@@ -130,7 +138,10 @@ powershell -ExecutionPolicy Bypass -File .\scripts\test-smoke.ps1
 # 2. 多任务并发推进与历史准确率账本验证
 powershell -ExecutionPolicy Bypass -File .\scripts\test-multitask-and-ledger.ps1
 
-# 3. 四大场景 1Hz 物理墙钟曲线实测 (~58s)
+# 3. 本机历史真实会话 5 折交叉验证与监督学习预训练 (<1s)
+powershell -ExecutionPolicy Bypass -File .\scripts\train-supervised-model.ps1
+
+# 4. 四大场景 1Hz 物理墙钟曲线实测 (~58s)
 powershell -ExecutionPolicy Bypass -File .\scripts\realtime-curve-benchmark.ps1
 ```
 

@@ -5,19 +5,27 @@
 <h1 align="center">antigravity-task-eta</h1>
 
 <p align="center">
-  <strong>Real-Time Task Progress Bars, Multi-Task Concurrent Monitor &amp; Dynamic ETA Estimator for Google Antigravity</strong><br/>
-  1Hz Softplus Survival Curve · Parallel Session Switcher · Zero-Token Inline Milestones · Self-Learning Accuracy Ledger
+  <strong>Real-Time Task Progress Bars, Multi-Task Monitor &amp; Online Supervised Learning ETA Estimator for Google Antigravity</strong><br/>
+  3-Stage Log-Bayesian Huber-Ridge (RLS) + Conformal Intervals · 1Hz Softplus Curve · Parallel Session Switcher · Zero-Token Milestones
 </p>
 
 <p align="center">
   <a href="./README.md"><strong>🇨🇳 简体中文</strong></a> ·
   <a href="./README.en.md"><strong>🇺🇸 English</strong></a> ·
-  <a href="./reports/REALTIME_TEST_REPORT.md"><strong>📊 1Hz Wall-Clock Benchmark Report</strong></a>
+  <a href="./reports/SUPERVISED_ML_REPORT.md"><strong>🧠 Supervised ML 5-Fold CV Report (v0.4.0)</strong></a> ·
+  <a href="./reports/REALTIME_TEST_REPORT.md"><strong>📊 1Hz Wall-Clock Benchmark</strong></a>
 </p>
 
 ---
 
-## ✨ Key Highlights (`v0.3.0`)
+## ✨ Key Highlights (`v0.4.0`)
+
+0. **Zero-Dependency Online Supervised Learning Engine (Log-Bayesian Huber-Ridge + RLS + Split Conformal)**
+   - Ships three lightweight linear-in-log-space regressors compiled directly into native C# (`<0.15ms` inference & Sherman-Morrison incremental updates, mirrored in pure stdlib Python):
+     - **Model A (`t=0s` Prompt & Context Regressor, 14 features)**: Combines workspace EWMA anchors with conversation context depth, per-session duration momentum, multimodal attachment flags, model tier, confirmation triggers, and domain intent.
+     - **Model B (`update_steps` Composition Regressor, 14 features)**: Calibrates multi-step plans across research, doc/content, coding, verification, and deployment fractions.
+     - **Model C (Mid-Execution Dynamic Remaining-Time Regressor, 10 features)**: Incorporates tool-call density, heavy-tail elapsed hazard ratio, and *edited-unverified vs. verified-wrapup* states, reducing mid-mission median remaining-time error by **30.3%** (`110.1s -> 76.7s`) across 1,757 real checkpoints in Group-5-Fold CV.
+   - Includes `scripts/train-supervised-model.ps1` to pre-train locally on existing historical session transcripts in `<1s`, plus live feature attribution chips in the side-pane UI.
 
 1. **Multi-Task Concurrent Monitor & Zero-Flicker Focus**
    - Automatically detects all concurrently running Antigravity conversations and subagent tasks, rendering live **1Hz mini progress bars, elapsed times, and remaining ETAs** side by side at the top of the panel.

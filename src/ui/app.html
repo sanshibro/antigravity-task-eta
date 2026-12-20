@@ -395,6 +395,34 @@
       transition: width 0.45s ease;
     }
 
+    .ml-factor-bar {
+      margin-top: 10px;
+      padding: 6px 10px;
+      border-radius: 8px;
+      background: rgba(167, 139, 250, 0.09);
+      border: 1px solid rgba(167, 139, 250, 0.24);
+      font-size: 11px;
+      color: var(--text-secondary);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .ml-chip {
+      color: var(--accent-purple);
+      font-weight: 600;
+    }
+    .ml-engine-banner {
+      padding: 7px 9px;
+      margin-bottom: 7px;
+      border-radius: 8px;
+      background: rgba(56, 189, 248, 0.07);
+      border: 1px solid rgba(56, 189, 248, 0.18);
+      font-size: 11px;
+      color: var(--text-secondary);
+      line-height: 1.45;
+    }
     /* Historical Accuracy Ledger Card */
     .ledger-toggle {
       display: flex;
@@ -492,6 +520,11 @@
         <div id="confSub" class="kpi-sub">置信度: 中 · 模型: auto</div>
       </div>
     </div>
+
+    <div id="mlFactorBar" class="ml-factor-bar" style="display:none">
+      <span id="mlEngineTag" class="ml-chip">🧠 贝叶斯岭回归 + 保形预测</span>
+      <span id="mlFactorsText">特征归因加载中…</span>
+    </div>
   </div>
 
   <!-- BOTTOM TIER 1: Per-Stage Local Timing & Sub-Phase Breakdown -->
@@ -524,13 +557,16 @@
   <div class="card">
     <div id="ledgerHeader" class="ledger-toggle">
       <div class="mission-title-wrap">
-        <span class="section-title">🎯 历史预测准确率账本 (Accuracy Ledger)</span>
+        <span class="section-title">🎯 监督学习模型 &amp; 预测准确率账本</span>
         <span id="avgAccBadge" class="acc-pill acc-high">自学习校准中</span>
       </div>
       <span id="ledgerMetaRight" class="section-sub">已学习 0 项基线 ▾</span>
     </div>
     <div id="ledgerBody" class="ledger-list">
-      <div class="ledger-sub">完成任务后将在此自动对比【初始预计 vs 实际总耗时】并更新本机 EWMA 权重</div>
+      <div id="mlEngineSummary" class="ml-engine-banner" style="display:none"></div>
+      <div id="ledgerRowsWrap">
+        <div class="ledger-sub">完成任务后将在此自动对比【初始预计 vs 实际总耗时】并增量更新 RLS 回归权重</div>
+      </div>
     </div>
   </div>
 
@@ -695,13 +731,30 @@
         avgBadge.className = "acc-pill acc-mid";
       }
 
+      const mlSummary = data._mlSummary || {};
+      const mlSamples = Number(mlSummary.promptSampleCount || 0);
+      const dynSamples = Number(mlSummary.dynamicSampleCount || 0);
+      const onlineCnt = Number(mlSummary.onlineUpdatesCount || 0);
+      const mlBannerEl = document.getElementById("mlEngineSummary");
+      if (mlBannerEl) {
+        if (mlSummary.enabled && mlSamples > 0) {
+          mlBannerEl.style.display = "block";
+          mlBannerEl.innerHTML = `<strong>🧠 在线贝叶斯岭回归 (RLS) + 保形区间已激活</strong> · 已吸收 <strong>${mlSamples}</strong> 场历史任务` +
+            (dynSamples > 0 ? ` + <strong>${dynSamples}</strong> 个中途轨迹节点` : "") +
+            (onlineCnt > 0 ? ` · 在线增量更新 <strong>+${onlineCnt}</strong> 次` : "");
+        } else {
+          mlBannerEl.style.display = "none";
+        }
+      }
+
       document.getElementById("ledgerMetaRight").textContent =
-        "已学习 " + learned + " 项基线 · 共 " + total + " 场 " + (ledgerExpanded ? "▾" : "▸");
+        (mlSamples > 0 ? ("ML " + mlSamples + " 样本 · ") : "") + "EWMA " + learned + " 桶 " + (ledgerExpanded ? "▾" : "▸");
       const bodyEl = document.getElementById("ledgerBody");
       bodyEl.style.display = ledgerExpanded ? "block" : "none";
+      const rowsWrap = document.getElementById("ledgerRowsWrap") || bodyEl;
 
       if (recent.length === 0) {
-        bodyEl.innerHTML = `<div class="ledger-sub">暂无已完成任务账本，首个任务完成后将自动展示预计与实际对比</div>`;
+        rowsWrap.innerHTML = `<div class="ledger-sub">暂无已完成任务账本，首个任务完成后将自动展示预计与实际对比</div>`;
         return;
       }
 
@@ -714,7 +767,7 @@
         unstructured: "动态轨迹"
       };
 
-      bodyEl.innerHTML = recent.map(r => {
+      rowsWrap.innerHTML = recent.map(r => {
         const acc = Number(r.accuracyPct || 0);
         const cls = acc >= 85 ? "acc-high" : (acc >= 70 ? "acc-mid" : "acc-low");
         const srcTag = srcLabelMap[r.baselineSource] || "自动基线";
@@ -804,6 +857,22 @@
       const vel = eta.velocityFactor ? (" · v=" + eta.velocityFactor + "x") : "";
       document.getElementById("confSub").textContent =
         "置信度: " + (confMap[eta.confidence] || "中") + vel + " · " + (data.modelName || "auto");
+
+      const mlBar = document.getElementById("mlFactorBar");
+      if (mlBar) {
+        const mlS = data._mlSummary || {};
+        const topF = Array.isArray(eta.mlTopFactors) ? eta.mlTopFactors : [];
+        if ((eta.mlActive || mlS.enabled) && (topF.length > 0 || Number(mlS.promptSampleCount || 0) > 0)) {
+          mlBar.style.display = "flex";
+          const sCnt = Number(mlS.promptSampleCount || eta.mlSampleCount || 0);
+          document.getElementById("mlEngineTag").textContent = "🧠 监督学习 RLS (" + sCnt + " 样本)";
+          document.getElementById("mlFactorsText").textContent = topF.length > 0
+            ? ("耗时特征归因: " + topF.join(" · "))
+            : "贝叶斯岭回归 + 保形区间实时校准中";
+        } else {
+          mlBar.style.display = "none";
+        }
+      }
 
       // Local stage banner & step waterfall
       document.getElementById("currentStageName").textContent =
@@ -954,7 +1023,7 @@
       try {
         const initRes = await sendRpc("ui/initialize", {
           protocolVersion: "2025-03-26",
-          appInfo: { name: "Antigravity Task ETA", version: "0.3.0" },
+          appInfo: { name: "Antigravity Task ETA", version: "0.4.0" },
           appCapabilities: {}
         });
         applyHostStyles(initRes && initRes.hostContext);

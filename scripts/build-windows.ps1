@@ -12,7 +12,8 @@ Write-Host "Compiling bin\eta-collector.exe ..."
 & $csc /nologo /optimize+ /codepage:65001 /target:exe `
     /r:System.Web.Extensions.dll `
     /out:"$(Join-Path $binDir 'eta-collector.exe')" `
-    "$(Join-Path $repoRoot 'src\collector\Collector.cs')"
+    "$(Join-Path $repoRoot 'src\collector\Collector.cs')" `
+    "$(Join-Path $repoRoot 'src\collector\SupervisedModel.cs')"
 if ($LASTEXITCODE -ne 0) { throw "Collector build failed" }
 
 Write-Host "Compiling bin\eta-mcp-server.exe ..."

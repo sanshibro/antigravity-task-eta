@@ -7,6 +7,7 @@ per-step sub-phase breakdown.
 """
 
 import json
+import math
 import os
 import re
 import sys
@@ -15,6 +16,76 @@ from pathlib import Path
 
 IDLE_GAP_CAP_MS = 120_000
 BG_GAP_CAP_MS = 14_400_000
+ML_DIM = 14
+DEFAULT_PROMPT_W = [0.00, 1.00, 0.12, 0.15, 0.18, 0.28, 0.15, 0.24, -0.38, -0.25, 0.16, 0.22, 0.20, 0.16]
+DEFAULT_STEPS_W = [0.00, 1.00, 0.12, 0.18, 0.22, 0.12, -0.28, -0.10, 0.08, 0.18, 0.04, 0.12, -0.35, 0.25]
+
+
+def extract_prompt_features(ewma_anchor: float, raw_prompt: str, prior_steps: int, prev_sec: float, model_name: str) -> list[float]:
+    clean = " ".join((raw_prompt or "").split())
+    low = clean.lower()
+    m = (model_name or "").lower()
+    tier = -0.60 if ("flash-lite" in m or "flash_lite" in m) else (-0.35 if "flash" in m else (0.30 if "high" in m else 0.0))
+    has_att = 1.0 if any(k in low for k in ("image/", "attachment:", ".png", ".jpg", "图片", "截图")) else 0.0
+    has_mut = any(k in low for k in ("修改", "修复", "实现", "开发", "编写", "重构", "升级", "编译", "构建", "压测", "实测", "推送", "部署", "安装", "装到", "创建", "生成", "做起来", "implement", "fix", "build", "deploy"))
+    is_conf = 1.0 if (len(clean) <= 22 and not any(q in low for q in ("?", "？", "吗", "呢")) and any(k in low for k in ("开始", "继续", "做起来", "执行", "go ahead", "start"))) else 0.0
+    is_doc = 1.0 if (any(k in low for k in ("语法", "教案", "试卷", "题库", "专题", "pdf", "docx", "ppt", "简历", "翻译", "自我鉴定")) and not any(b in low for b in ("编译", "构建", "压测", "插件", "c#"))) else 0.0
+    is_qa = 1.0 if (not has_mut and not is_conf and not has_att and (any(k in low for k in ("?", "？", "吗", "是什么", "是啥", "为什么", "咋样", "总结一下", "接下来我们要做什么")) or len(clean) <= 28)) else 0.0
+    is_code = 1.0 if any(k in low for k in ("代码", "插件", "开发", "实现", "修改", "修复", "重构", "升级", "前端", "服务端", "implement", "fix")) else 0.0
+    is_ver = 1.0 if any(k in low for k in ("编译", "构建", "测试", "压测", "实测", "校准", "回测", "训练", "build", "test", "benchmark")) else 0.0
+    is_hvy = 1.0 if any(k in low for k in ("cad", "fea", "仿真", "浏览器", "子代理", "并发", "多轮", "监督学习")) else 0.0
+    clauses = 1 + sum(1 for sp in ("同时", "并且", "以及", "另外", "还有", "1.", "2.", "3.") if sp in low)
+    anc = max(6.0, ewma_anchor)
+    return [
+        1.0,
+        math.log(1.0 + anc),
+        max(-0.6, min(0.9, (math.log(1.0 + len(clean)) - 3.4) / 3.0)),
+        has_att,
+        max(-0.6, min(1.0, (math.log(1.0 + max(0, prior_steps)) - 3.8) / 3.2)),
+        max(-0.8, min(1.0, (math.log(1.0 + prev_sec) - math.log(1.0 + max(12.0, anc))) / 2.2)) if prev_sec > 2.0 else 0.0,
+        tier, is_conf, is_qa, is_doc, is_code, is_ver, is_hvy,
+        max(-0.3, min(1.0, (clauses - 1.3) / 3.0)),
+    ]
+
+
+def ml_predict_sec(weights: list[float], x: list[float], lo_log: float = 1.8, hi_log: float = 7.5) -> float:
+    dot = sum(w * xi for w, xi in zip(weights, x))
+    return max(6.0, math.exp(max(lo_log, min(hi_log, dot))) - 1.0)
+
+
+def ml_rls_update(ml: dict, x: list[float], actual_sec: float) -> None:
+    if not (4.0 <= actual_sec <= 2400.0):
+        return
+    w = list(ml.get("promptWeights") or DEFAULT_PROMPT_W)
+    if len(w) != ML_DIM:
+        w = list(DEFAULT_PROMPT_W)
+    cov = list(ml.get("promptCov") or [0.35 if i == j else 0.0 for i in range(ML_DIM) for j in range(ML_DIM)])
+    if len(cov) != ML_DIM * ML_DIM:
+        cov = [0.35 if i == j else 0.0 for i in range(ML_DIM) for j in range(ML_DIM)]
+    y = math.log(1.0 + actual_sec)
+    pred_sec = ml_predict_sec(w, x)
+    rel_res = abs(pred_sec - actual_sec) / max(12.0, pred_sec, actual_sec)
+    err = max(-0.75, min(0.75, y - sum(wi * xi for wi, xi in zip(w, x))))
+    px = [sum(cov[i * ML_DIM + j] * x[j] for j in range(ML_DIM)) for i in range(ML_DIM)]
+    denom = 0.99 + sum(x[i] * px[i] for i in range(ML_DIM))
+    if denom > 1e-9:
+        k = [px[i] / denom for i in range(ML_DIM)]
+        w = [round(0.995 * (w[i] + k[i] * err) + 0.005 * DEFAULT_PROMPT_W[i], 5) for i in range(ML_DIM)]
+        for i in range(ML_DIM):
+            for j in range(ML_DIM):
+                v = (cov[i * ML_DIM + j] - k[i] * px[j]) / 0.99
+                cov[i * ML_DIM + j] = round(max(0.002, min(0.45, v)) if i == j else v, 6)
+    ml["promptWeights"] = w
+    ml["promptCov"] = cov
+    ml["promptSampleCount"] = int(ml.get("promptSampleCount", 0) or 0) + 1
+    ml["onlineUpdatesCount"] = int(ml.get("onlineUpdatesCount", 0) or 0) + 1
+    res = list(ml.get("conformalResiduals") or [])
+    res.append(round(rel_res, 4))
+    res = res[-45:]
+    ml["conformalResiduals"] = res
+    s_res = sorted(res)
+    ml["conformalQuantile75"] = s_res[min(len(s_res) - 1, round(0.75 * (len(s_res) - 1)))] if len(s_res) >= 3 else 0.095
+    ml["updatedAtMs"] = int(time.time() * 1000)
 
 
 def now_ms() -> int:
@@ -277,11 +348,12 @@ def update_baseline(state: dict, c_min: int, c_max: int, rank: int, source: str)
         state["baselineSource"] = source
 
 
-def recompute_eta(state: dict, ewma: dict, ts: int) -> None:
+def recompute_eta(state: dict, ewma: dict, ts: int, ml: dict | None = None) -> None:
     elapsed_sec = int(state.get("activeElapsedMs", 0)) / 1000.0
     elap_int = round(elapsed_sec)
     exp_target = int(state.get("explicitTargetSec", 0))
     consec_err = int(state.get("consecutiveErrors", 0))
+    ml_samples = int((ml or {}).get("promptSampleCount", 0) or 0)
 
     if state.get("status") == "completed":
         init_min = int(state.get("initialTotalMinSec", 0)) or elap_int
@@ -413,7 +485,18 @@ def recompute_eta(state: dict, ewma: dict, ts: int) -> None:
     has_read_tools = int(state.get("toolCallCount", 0)) > 0
     archetype = "code_build" if (has_code_tools or any(k in prompt_low for k in ("修改", "修复", "开发", "实现", "编译", "构建", "推送", "fix", "implement", "build", "deploy"))) else ("inspect_audit" if has_read_tools else "qa_plan")
     arch_default = 148.0 if archetype == "code_build" else (78.0 if archetype == "inspect_audit" else 56.0)
-    exp_turn = float(exp_target) if exp_target > 0 else float(ewma.get(f"turn_{archetype}:{model_name}", arch_default))
+    ewma_turn = float(ewma.get(f"turn_{archetype}:{model_name}", arch_default))
+    px = extract_prompt_features(
+        ewma_turn,
+        str(state.get("lastUserInput", "")),
+        int(state.get("cumulativeSessionSteps", 0) or 0),
+        float(state.get("prevMissionElapsedSec", 0) or 0),
+        model_name,
+    )
+    ml_w = list((ml or {}).get("promptWeights") or DEFAULT_PROMPT_W)
+    ml_pred = ml_predict_sec(ml_w if len(ml_w) == ML_DIM else DEFAULT_PROMPT_W, px)
+    blended_turn = (0.82 * ml_pred + 0.18 * ewma_turn) if ml_samples >= 5 else ewma_turn
+    exp_turn = float(exp_target) if exp_target > 0 else blended_turn
     diff = exp_turn - elapsed_sec
     tau = max(6.0, exp_turn * 0.035) if exp_target > 0 else max(1.2, exp_turn * 0.075)
     soft_rem = 0.5 * (diff + (diff * diff + 4.0 * tau * tau) ** 0.5)
@@ -450,8 +533,11 @@ def recompute_eta(state: dict, ewma: dict, ts: int) -> None:
         "initialTotalMaxSec": int(state.get("initialTotalMaxSec", tot_max)),
         "baselineSource": state.get("baselineSource", archetype),
         "explicitTargetSec": exp_target,
-        "confidence": "medium",
-        "mode": "target_anchored_survival" if exp_target > 0 else "trajectory_survival",
+        "confidence": "high" if ml_samples >= 20 else "medium",
+        "mode": "target_anchored_survival" if exp_target > 0 else ("supervised_bayesian_prompt" if ml_samples >= 5 else "trajectory_survival"),
+        "mlActive": ml_samples >= 5,
+        "mlSampleCount": ml_samples,
+        "mlPredTotalSec": round(ml_pred),
         "phaseLabel": "规划与推理期" if archetype == "qa_plan" else "动态轨迹估算中",
         "localStageSummary": "当前动作: " + str(state.get("currentActivity", "执行中")),
         "progressBar": render_bar(pct),
@@ -480,8 +566,8 @@ def main() -> int:
         for d in (state_dir, hist_dir, ext_dir):
             d.mkdir(parents=True, exist_ok=True)
 
-        state_path, ewma_path = state_dir / f"{conv_id}.json", hist_dir / "ewma.json"
-        ewma, state = load_json(ewma_path), load_json(state_path)
+        state_path, ewma_path, ml_path = state_dir / f"{conv_id}.json", hist_dir / "ewma.json", hist_dir / "ml_model.json"
+        ewma, state, ml = load_json(ewma_path), load_json(state_path), load_json(ml_path)
 
         if not state or evt == "SessionStart":
             t_sec = parse_explicit_target_seconds(last_input)
@@ -520,6 +606,11 @@ def main() -> int:
         inv_num = int(payload.get("invocationNum", 0))
         if evt == "PreInvocation" and inv_num == 0:
             if should_start_new_mission(state, last_input):
+                prev_cum = int(state.get("cumulativeSessionSteps", 0) or 0) + int(state.get("invocationCount", 0) or 0) + int(state.get("toolCallCount", 0) or 0)
+                prev_dur = int(state.get("activeElapsedMs", 0) or 0) // 1000
+                if prev_dur >= 4:
+                    state["prevMissionElapsedSec"] = prev_dur
+                state["cumulativeSessionSteps"] = prev_cum
                 state.update({
                     "missionStartedAtMs": ts, "turnStartedAtMs": ts,
                     "activeElapsedMs": 0, "agentActiveMs": 0, "backgroundElapsedMs": 0,
@@ -560,7 +651,7 @@ def main() -> int:
             state["invocationCount"] = int(state.get("invocationCount", 0)) + 1
             state["currentInvocationStartMs"] = ts
             state["currentActivity"] = "LLM 思考与规划中"
-            recompute_eta(state, ewma, ts)
+            recompute_eta(state, ewma, ts, ml)
 
             eta = state.get("eta", {})
             elap_s = int(state.get("activeElapsedMs", 0)) // 1000
@@ -590,7 +681,7 @@ def main() -> int:
                 attribute_to_active_step(state, "llmMs", dur, "LLM 推理回复", False)
                 update_ewma(ewma, f"model:{model_name}", dur / 1000.0)
                 state["currentInvocationStartMs"] = 0
-            recompute_eta(state, ewma, ts)
+            recompute_eta(state, ewma, ts, ml)
 
         elif evt == "PreToolUse":
             inv_start = int(state.get("currentInvocationStartMs", 0))
@@ -616,7 +707,7 @@ def main() -> int:
             inspect_tool_for_explicit_target(state, t_name, t_args)
             if t_name == "update_steps":
                 ingest_update_steps(state, t_args, ewma, ts)
-            recompute_eta(state, ewma, ts)
+            recompute_eta(state, ewma, ts, ml)
             out = {"decision": "allow"}
 
         elif evt == "PostToolUse":
@@ -642,7 +733,7 @@ def main() -> int:
                 state["status"] = "running"
             if t_name == "update_steps":
                 ingest_update_steps(state, t_args, ewma, ts)
-            recompute_eta(state, ewma, ts)
+            recompute_eta(state, ewma, ts, ml)
 
         elif evt == "Stop":
             reason = str(payload.get("terminationReason", "NO_TOOL_CALL"))
@@ -676,6 +767,16 @@ def main() -> int:
                     has_code = any(t in ("edit_file", "write_file", "run_command") for t in (state.get("recentTools") or []))
                     done_arch = "code_build" if (has_code or has_explicit_steps(state)) else ("inspect_audit" if int(state.get("toolCallCount", 0)) > 0 else "qa_plan")
                     update_ewma(ewma, f"turn_{done_arch}:{model_name}", float(actual_sec))
+                    anc_done = float(ewma.get(f"turn_{done_arch}:{model_name}", 65.0))
+                    px_done = extract_prompt_features(
+                        anc_done,
+                        str(state.get("lastUserInput", "")),
+                        int(state.get("cumulativeSessionSteps", 0) or 0),
+                        float(state.get("prevMissionElapsedSec", 0) or 0),
+                        model_name,
+                    )
+                    ml_rls_update(ml, px_done, float(actual_sec))
+                    save_json_atomic(ml_path, ml)
                 init_min = int(state.get("initialTotalMinSec", 0) or 0)
                 init_max = int(state.get("initialTotalMaxSec", 0) or 0)
                 if init_min > 0 or init_max > 0:
@@ -706,7 +807,7 @@ def main() -> int:
                             fp.write(json.dumps(entry, ensure_ascii=False) + "\n")
                     except Exception:
                         pass
-            recompute_eta(state, ewma, ts)
+            recompute_eta(state, ewma, ts, ml)
             out = {"decision": "stop"}
 
         save_json_atomic(state_path, state)

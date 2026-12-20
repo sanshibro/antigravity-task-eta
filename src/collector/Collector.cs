@@ -18,6 +18,11 @@ namespace AntigravityTaskEta
         {
             Console.OutputEncoding = new UTF8Encoding(false);
 
+            if (args != null && args.Length > 0 && args[0] == "--train-history")
+            {
+                return RunCliTrainHistory(args);
+            }
+
             string rawInput = "";
             try
             {
@@ -74,6 +79,32 @@ namespace AntigravityTaskEta
             return 0;
         }
 
+        private static int RunCliTrainHistory(string[] args)
+        {
+            string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            string brainDir = Path.Combine(userProfile, ".gemini", "antigravity", "brain");
+            string dataDir = ResolveDataDir("");
+            string outReport = "";
+
+            for (int i = 1; i < args.Length; i++)
+            {
+                if (args[i] == "--brain-dir" && i + 1 < args.Length) brainDir = args[++i];
+                else if (args[i] == "--data-dir" && i + 1 < args.Length) dataDir = args[++i];
+                else if (args[i] == "--out-report" && i + 1 < args.Length) outReport = args[++i];
+            }
+
+            var serializer = new JavaScriptSerializer { MaxJsonLength = 32 * 1024 * 1024 };
+            var report = SupervisedEtaEngine.TrainAndEvaluateFromHistory(
+                brainDir,
+                dataDir,
+                outReport,
+                ClassifyStepCategory,
+                GetRawCategoryFallback,
+                serializer);
+            WriteUtf8Line(serializer.Serialize(report));
+            return 0;
+        }
+
         private static void WriteUtf8Line(string text)
         {
             byte[] bytes = Encoding.UTF8.GetBytes((text ?? "{}") + "\n");
@@ -103,9 +134,11 @@ namespace AntigravityTaskEta
 
             string statePath = Path.Combine(stateDir, convId + ".json");
             string ewmaPath = Path.Combine(historyDir, "ewma.json");
+            string mlPath = Path.Combine(historyDir, "ml_model.json");
             string activePointerPath = Path.Combine(stateDir, "_latest.json");
 
             var ewma = LoadJsonDict(ewmaPath, serializer);
+            var mlModel = SupervisedEtaEngine.LoadOrCreateModel(mlPath, serializer);
             var state = LoadJsonDict(statePath, serializer);
 
             if (state.Count == 0 || hookEvent == "SessionStart")
@@ -201,7 +234,7 @@ namespace AntigravityTaskEta
             if (hookEvent == "SessionStart")
             {
                 state["status"] = "running";
-                RecomputeEta(state, ewma, nowMs);
+                RecomputeEta(state, ewma, mlModel, nowMs);
                 outputJson = "{}";
             }
             else if (hookEvent == "PreInvocation")
@@ -212,7 +245,7 @@ namespace AntigravityTaskEta
                 state["currentInvocationStartMs"] = nowMs;
                 state["currentActivity"] = "LLM 思考与规划中";
 
-                RecomputeEta(state, ewma, nowMs);
+                RecomputeEta(state, ewma, mlModel, nowMs);
                 outputJson = BuildOptionalMilestoneMarkdown(state, invNum, serializer);
             }
             else if (hookEvent == "PostInvocation")
@@ -229,7 +262,7 @@ namespace AntigravityTaskEta
                     UpdateEwma(ewma, "model:" + modelName, durMs / 1000.0);
                     state["currentInvocationStartMs"] = 0L;
                 }
-                RecomputeEta(state, ewma, nowMs);
+                RecomputeEta(state, ewma, mlModel, nowMs);
                 outputJson = "{}";
             }
             else if (hookEvent == "PreToolUse")
@@ -271,7 +304,7 @@ namespace AntigravityTaskEta
                     IngestUpdateSteps(state, toolArgs, ewma, nowMs);
                 }
 
-                RecomputeEta(state, ewma, nowMs);
+                RecomputeEta(state, ewma, mlModel, nowMs);
                 outputJson = "{\"decision\":\"allow\"}";
             }
             else if (hookEvent == "PostToolUse")
@@ -313,6 +346,20 @@ namespace AntigravityTaskEta
                     if (hasErr) subPhase = "报错修复重试";
                     AttributeToActiveStep(state, stepField, durMs, subPhase, hasErr);
 
+                    if (toolName == "edit_file" || toolName == "write_file")
+                    {
+                        state["editsCount"] = GetLong(state, "editsCount", 0L) + 1L;
+                        state["cmdsAfterEditCount"] = 0L;
+                    }
+                    else if (toolName == "run_command" || toolName.StartsWith("mcp_") || toolName == "invoke_subagent")
+                    {
+                        state["heavyCallsCount"] = GetLong(state, "heavyCallsCount", 0L) + 1L;
+                        if (toolName == "run_command" && !hasErr && GetLong(state, "editsCount", 0L) > 0L)
+                        {
+                            state["cmdsAfterEditCount"] = GetLong(state, "cmdsAfterEditCount", 0L) + 1L;
+                        }
+                    }
+
                     string ewmaKey = BuildToolEwmaKey(toolName, toolArgs);
                     UpdateEwma(ewma, ewmaKey, durMs / 1000.0);
                 }
@@ -339,7 +386,7 @@ namespace AntigravityTaskEta
                 {
                     state["currentToolStartMs"] = 0L;
                 }
-                RecomputeEta(state, ewma, nowMs);
+                RecomputeEta(state, ewma, mlModel, nowMs);
                 outputJson = "{}";
             }
             else if (hookEvent == "Stop")
@@ -362,7 +409,7 @@ namespace AntigravityTaskEta
                     state["status"] = reason == "USER_CANCELED" ? "canceled" : "stopped_error";
                     state["currentActivity"] = reason == "USER_CANCELED" ? "已由用户手动停止" : ("异常终止: " + reason);
                     MarkActiveStepStopped(state, reason == "USER_CANCELED" ? "已手动停止" : "异常中断");
-                    RecomputeEta(state, ewma, nowMs);
+                    RecomputeEta(state, ewma, mlModel, nowMs);
                     outputJson = "{\"decision\":\"stop\"}";
                 }
                 // 2. Only stay in background_running if THIS mission explicitly launched a long background command/schedule!
@@ -372,7 +419,7 @@ namespace AntigravityTaskEta
                     state["backgroundActive"] = true;
                     state["status"] = "background_running";
                     state["currentActivity"] = "后台任务 / 定时巡检持续运行中";
-                    RecomputeEta(state, ewma, nowMs);
+                    RecomputeEta(state, ewma, mlModel, nowMs);
                     outputJson = "{\"decision\":\"stop\"}";
                 }
                 else if (hasUnfinished)
@@ -380,7 +427,7 @@ namespace AntigravityTaskEta
                     state["backgroundActive"] = false;
                     state["status"] = "paused_unfinished";
                     state["currentActivity"] = "阶段已暂停（等待继续指令）";
-                    RecomputeEta(state, ewma, nowMs);
+                    RecomputeEta(state, ewma, mlModel, nowMs);
                     outputJson = "{\"decision\":\"stop\"}";
                 }
                 else
@@ -390,12 +437,40 @@ namespace AntigravityTaskEta
                     state["status"] = "completed";
                     state["currentActivity"] = "整场任务已完成";
                     long rawActiveSec = Math.Max(1L, GetLong(state, "activeElapsedMs", 1000L) / 1000L);
+                    bool hadExplicitSteps = HasExplicitSteps(state);
                     if (GetLong(state, "explicitTargetSec", 0L) == 0L)
                     {
                         string doneArchetype = DetectActualArchetype(state);
                         UpdateEwmaAnchored(ewma, "turn_" + doneArchetype + ":" + modelName, (double)rawActiveSec, GetArchetypeDefaultSec(doneArchetype, modelName));
+
+                        if (rawActiveSec >= 4L && rawActiveSec <= 2400L)
+                        {
+                            string uPrompt = GetStr(state, "lastUserInput", "");
+                            long pDepth = GetLong(state, "cumulativeSessionSteps", 0L);
+                            double prevConvMean = GetDouble(state, "convEwmaSec", (double)GetLong(state, "prevMissionElapsedSec", 0L));
+                            double anchorSec = GetEwmaValue(ewma, "turn_" + doneArchetype + ":" + modelName, GetArchetypeDefaultSec(doneArchetype, modelName));
+                            double[] pX = SupervisedEtaEngine.ExtractPromptFeatures(anchorSec, uPrompt, false, pDepth, prevConvMean, modelName);
+                            double[] sX = null;
+                            if (hadExplicitSteps)
+                            {
+                                var stList = state.ContainsKey("steps") ? state["steps"] as ArrayList : null;
+                                double mMult = GetModelTierMultiplier(modelName, ewma);
+                                double eSum = 0.0;
+                                if (stList != null)
+                                {
+                                    foreach (object o in stList)
+                                    {
+                                        var sd = o as Dictionary<string, object>;
+                                        if (sd != null) eSum += GetCategoryPriorMean(GetStr(sd, "category", "default"), ewma, mMult);
+                                    }
+                                }
+                                sX = SupervisedEtaEngine.ExtractStepsFeatures(stList, eSum, uPrompt, false, pDepth, prevConvMean, modelName);
+                            }
+                            SupervisedEtaEngine.UpdateOnline(mlModel, pX, sX, hadExplicitSteps, (double)rawActiveSec);
+                            SaveJsonAtomically(mlPath, mlModel, serializer);
+                        }
                     }
-                    RecomputeEta(state, ewma, nowMs);
+                    RecomputeEta(state, ewma, mlModel, nowMs);
                     var finalEta = GetDict(state, "eta");
                     long finalElapsedSec = finalEta != null ? GetLong(finalEta, "elapsedSec", rawActiveSec) : rawActiveSec;
                     AppendAccuracyLedger(historyDir, state, ewma, finalElapsedSec, nowMs, serializer);
@@ -464,6 +539,20 @@ namespace AntigravityTaskEta
 
         private static void ResetStateForNewMission(Dictionary<string, object> state, long nowMs, string newUserInput)
         {
+            long prevCumSteps = GetLong(state, "cumulativeSessionSteps", 0L)
+                              + GetLong(state, "invocationCount", 0L)
+                              + GetLong(state, "toolCallCount", 0L);
+            long prevDurSec = Math.Max(0L, GetLong(state, "activeElapsedMs", 0L) / 1000L);
+            state["cumulativeSessionSteps"] = prevCumSteps;
+            double prevConvEwma = GetDouble(state, "convEwmaSec", 0.0);
+            if (prevDurSec >= 4L && prevDurSec <= 2400L)
+            {
+                state["prevMissionElapsedSec"] = prevDurSec;
+                state["convEwmaSec"] = prevConvEwma > 2.0
+                    ? Math.Round(0.42 * prevDurSec + 0.58 * prevConvEwma, 2)
+                    : (double)prevDurSec;
+            }
+
             state["missionStartedAtMs"] = nowMs;
             state["turnStartedAtMs"] = nowMs;
             state["activeElapsedMs"] = 0L;
@@ -473,6 +562,9 @@ namespace AntigravityTaskEta
             state["toolTotalMs"] = 0L;
             state["invocationCount"] = 0L;
             state["toolCallCount"] = 0L;
+            state["editsCount"] = 0L;
+            state["cmdsAfterEditCount"] = 0L;
+            state["heavyCallsCount"] = 0L;
             state["errorCount"] = 0L;
             state["consecutiveErrors"] = 0L;
             state["backgroundActive"] = false;
@@ -764,12 +856,23 @@ namespace AntigravityTaskEta
             }
         }
 
-        private static void RecomputeEta(Dictionary<string, object> state, Dictionary<string, object> ewma, long nowMs)
+        private static void RecomputeEta(Dictionary<string, object> state, Dictionary<string, object> ewma, Dictionary<string, object> mlModel, long nowMs)
         {
             string status = GetStr(state, "status", "running");
             int explicitTargetSec = (int)GetLong(state, "explicitTargetSec", 0L);
             long activeElapsedMs = GetLong(state, "activeElapsedMs", 0L);
             long missionStartedAtMs = GetLong(state, "missionStartedAtMs", nowMs);
+            long priorSessionSteps = GetLong(state, "cumulativeSessionSteps", 0L);
+            double prevMissionSec = GetDouble(state, "convEwmaSec", (double)GetLong(state, "prevMissionElapsedSec", 0L));
+            string missionPrompt = GetStr(state, "lastUserInput", "");
+            int mlPromptSamples = mlModel != null ? (int)GetLong(mlModel, "promptSampleCount", 0L) : 0;
+            int mlStepsSamples = mlModel != null ? (int)GetLong(mlModel, "stepsSampleCount", 0L) : 0;
+            int mlDynSamples = mlModel != null ? (int)GetLong(mlModel, "dynamicSampleCount", 0L) : 0;
+            long invSoFar = GetLong(state, "invocationCount", 0L);
+            long toolsSoFar = GetLong(state, "toolCallCount", 0L);
+            long heavySoFar = GetLong(state, "heavyCallsCount", 0L);
+            bool editedUnverified = GetLong(state, "editsCount", 0L) > 0L && GetLong(state, "cmdsAfterEditCount", 0L) == 0L;
+            bool verifiedWrapup = GetLong(state, "editsCount", 0L) > 0L && GetLong(state, "cmdsAfterEditCount", 0L) > 0L;
 
             // For target-anchored / scheduled missions, compare wall-clock mission elapsed against wall-clock target!
             long effectiveElapsedMs = activeElapsedMs;
@@ -835,6 +938,7 @@ namespace AntigravityTaskEta
                 int activeStepLocalSec = 0;
                 int activeStepExpectedSec = 0;
 
+                double rawEwmaPriorSum = 0.0;
                 foreach (object item in steps)
                 {
                     var s = item as Dictionary<string, object>;
@@ -842,6 +946,28 @@ namespace AntigravityTaskEta
                     string st = GetStr(s, "status", "pending");
                     string cat = GetStr(s, "category", "default");
                     double priorMean = GetCategoryPriorMean(cat, ewma, modelMult);
+                    rawEwmaPriorSum += priorMean;
+                }
+
+                // Supervised Model B calibration over structured step plan + context depth + domain features!
+                double[] stepsX = SupervisedEtaEngine.ExtractStepsFeatures(steps, rawEwmaPriorSum, missionPrompt, false, priorSessionSteps, prevMissionSec, activeModel);
+                double epStdSteps;
+                double mlStepsPredSec = SupervisedEtaEngine.PredictStepsSec(mlModel, stepsX, out epStdSteps);
+                double mlStepScale = 1.0;
+                if (mlStepsSamples >= 5 && rawEwmaPriorSum > 5.0)
+                {
+                    double targetBlendedSum = 0.74 * mlStepsPredSec + 0.26 * rawEwmaPriorSum;
+                    mlStepScale = Math.Max(0.42, Math.Min(1.85, targetBlendedSum / rawEwmaPriorSum));
+                }
+                ArrayList mlStepFactors = SupervisedEtaEngine.ExplainTopFactors(mlModel, stepsX, true);
+
+                foreach (object item in steps)
+                {
+                    var s = item as Dictionary<string, object>;
+                    if (s == null) continue;
+                    string st = GetStr(s, "status", "pending");
+                    string cat = GetStr(s, "category", "default");
+                    double priorMean = GetCategoryPriorMean(cat, ewma, modelMult) * mlStepScale;
 
                     if (st == "done" || st == "skipped")
                     {
@@ -876,7 +1002,7 @@ namespace AntigravityTaskEta
                     if (s == null) continue;
                     string st = GetStr(s, "status", "pending");
                     string cat = GetStr(s, "category", "default");
-                    double rawPrior = GetCategoryPriorMean(cat, ewma, modelMult);
+                    double rawPrior = GetCategoryPriorMean(cat, ewma, modelMult) * mlStepScale;
                     unscaledPriorSum += rawPrior;
 
                     double priorMean = rawPrior * velocity;
@@ -957,15 +1083,27 @@ namespace AntigravityTaskEta
                     UpdateBaselineIfHigherRank(state, baseStepMin, baseStepMax, 2, "steps");
                 }
 
-                // Ultra-tight, decisive interval band (±5% to ±9% around expected value, capped absolute spread)
-                string confidence = (explicitTargetSec > 0 || (doneCount >= 2 && consecutiveErrors == 0)) ? "high" : "medium";
-                double adaptiveBand = GetEwmaValue(ewma, "err_band:steps", confidence == "high" ? 0.06 : 0.085);
-                adaptiveBand = Math.Max(0.045, Math.Min(0.11, adaptiveBand));
+                // Split Conformal + Bayesian Epistemic Interval Band
+                string confidence = (explicitTargetSec > 0 || (doneCount >= 2 && consecutiveErrors == 0) || mlStepsSamples >= 15) ? "high" : "medium";
+                double adaptiveBand = mlStepsSamples >= 5
+                    ? SupervisedEtaEngine.GetConformalHalfBandRatio(mlModel, epStdSteps, true)
+                    : GetEwmaValue(ewma, "err_band:steps", confidence == "high" ? 0.06 : 0.085);
+                adaptiveBand = Math.Max(0.045, Math.Min(0.14, adaptiveBand));
 
                 double lowRatio = explicitTargetSec > 0 ? 0.03 : adaptiveBand * 0.80;
                 double highRatio = explicitTargetSec > 0 ? 0.045 : adaptiveBand * 0.95;
                 int halfLow = (int)Math.Min(90.0, Math.Max(2.0, Math.Round(remMeanSec * lowRatio)));
                 int halfHigh = (int)Math.Min(120.0, Math.Max(3.0, Math.Round(remMeanSec * highRatio + consecutiveErrors * 12.0)));
+
+                if (explicitTargetSec == 0 && mlDynSamples >= 20 && invSoFar >= 2 && elapsedSec >= 5.0)
+                {
+                    double doneFrac = totalCount > 0 ? ((double)doneCount / totalCount) : 0.0;
+                    double[] zSteps = SupervisedEtaEngine.ExtractDynamicRemainingFeatures(
+                        remMeanSec, elapsedSec, unscaledPriorSum, invSoFar, toolsSoFar,
+                        heavySoFar, editedUnverified, verifiedWrapup, true, doneFrac, consecutiveErrors);
+                    double mlDynRem = SupervisedEtaEngine.PredictDynamicRemainingSec(mlModel, zSteps);
+                    remMeanSec = 0.65 * mlDynRem + 0.35 * remMeanSec;
+                }
 
                 int remPoint = (int)Math.Max(1, Math.Round(remMeanSec));
                 int etaMin = Math.Max(1, remPoint - halfLow);
@@ -1017,7 +1155,11 @@ namespace AntigravityTaskEta
                     { "velocityFactor", Math.Round(velocity, 2) },
                     { "doneSteps", doneCount },
                     { "totalSteps", totalCount },
-                    { "mode", explicitTargetSec > 0 ? "target_anchored_steps" : "step_weighted" },
+                    { "mode", explicitTargetSec > 0 ? "target_anchored_steps" : (mlStepsSamples >= 5 ? "supervised_bayesian_steps" : "step_weighted") },
+                    { "mlActive", mlStepsSamples >= 5 },
+                    { "mlSampleCount", mlPromptSamples },
+                    { "mlPredTotalSec", (int)Math.Round(mlStepsPredSec) },
+                    { "mlTopFactors", mlStepFactors },
                     { "phaseLabel", phaseLabel },
                     { "localStageSummary", localStageSummary },
                     { "progressBar", RenderBar(finalPct, 16) }
@@ -1025,13 +1167,21 @@ namespace AntigravityTaskEta
                 return;
             }
 
-            // Tier 2: Archetype-Aware Unstructured Trajectory Survival (Separates 1-min Planning/Q&A from 2.5-min Coding/Build!)
+            // Tier 2: Supervised Log-Bayesian Ridge + Archetype Survival
             string modelName = GetStr(state, "modelName", "auto");
             string archetype = DetectEffectiveArchetype(state);
             state["taskArchetype"] = archetype;
             string ewmaTurnKey = "turn_" + archetype + ":" + modelName;
             double defaultArchSec = GetArchetypeDefaultSec(archetype, modelName);
-            double baseTurnSec = GetEwmaValue(ewma, ewmaTurnKey, defaultArchSec);
+            double ewmaTurnSec = GetEwmaValue(ewma, ewmaTurnKey, defaultArchSec);
+
+            double[] promptX = SupervisedEtaEngine.ExtractPromptFeatures(ewmaTurnSec, missionPrompt, false, priorSessionSteps, prevMissionSec, modelName);
+            double epStdPrompt;
+            double mlPromptPredSec = SupervisedEtaEngine.PredictPromptSec(mlModel, promptX, out epStdPrompt);
+            double baseTurnSec = mlPromptSamples >= 5
+                ? (0.82 * mlPromptPredSec + 0.18 * ewmaTurnSec)
+                : ewmaTurnSec;
+            ArrayList mlPromptFactors = SupervisedEtaEngine.ExplainTopFactors(mlModel, promptX, false);
             string inferredPhase = InferTrajectoryPhase(state);
 
             double expectedTurnSec = explicitTargetSec > 0 ? (double)explicitTargetSec : baseTurnSec;
@@ -1045,10 +1195,20 @@ namespace AntigravityTaskEta
                 : 0.0;
             double errAddUnstruct = consecutiveErrors > 0 ? Math.Max(5.0, Math.Min(20.0, expectedTurnSec * 0.28)) * consecutiveErrors : 0.0;
             double remSurvivalMean = Math.Max(1.0, softRem + overrunTail + errAddUnstruct);
+            if (explicitTargetSec == 0 && mlDynSamples >= 20 && invSoFar >= 2 && elapsedSec >= 5.0)
+            {
+                double[] zDyn = SupervisedEtaEngine.ExtractDynamicRemainingFeatures(
+                    remSurvivalMean, elapsedSec, expectedTurnSec, invSoFar, toolsSoFar,
+                    heavySoFar, editedUnverified, verifiedWrapup, false, 0.0, consecutiveErrors);
+                double mlDynRem = SupervisedEtaEngine.PredictDynamicRemainingSec(mlModel, zDyn);
+                remSurvivalMean = 0.72 * mlDynRem + 0.28 * remSurvivalMean;
+            }
 
-            bool hasLearnedTurnPrior = ewma != null && ewma.ContainsKey(ewmaTurnKey);
-            double unstructBand = GetEwmaValue(ewma, "err_band:unstructured", hasLearnedTurnPrior ? 0.07 : 0.09);
-            unstructBand = Math.Max(0.05, Math.Min(0.11, unstructBand));
+            bool hasLearnedTurnPrior = (ewma != null && ewma.ContainsKey(ewmaTurnKey)) || mlPromptSamples >= 5;
+            double unstructBand = mlPromptSamples >= 5
+                ? SupervisedEtaEngine.GetConformalHalfBandRatio(mlModel, epStdPrompt, false)
+                : GetEwmaValue(ewma, "err_band:unstructured", hasLearnedTurnPrior ? 0.07 : 0.09);
+            unstructBand = Math.Max(0.05, Math.Min(0.15, unstructBand));
 
             // Allow baseline upgrade when runtime tools promote archetype (e.g. qa_plan -> inspect_audit -> code_build)
             int archRank = archetype == "code_build" ? 2 : 1;
@@ -1116,8 +1276,12 @@ namespace AntigravityTaskEta
                 { "initialTotalMaxSec", (int)GetLong(state, "initialTotalMaxSec", fbTotalMax) },
                 { "baselineSource", GetStr(state, "baselineSource", "unstructured") },
                 { "explicitTargetSec", explicitTargetSec },
-                { "confidence", fallbackConf },
-                { "mode", explicitTargetSec > 0 ? "target_anchored_survival" : "trajectory_survival" },
+                { "confidence", mlPromptSamples >= 20 ? "high" : fallbackConf },
+                { "mode", explicitTargetSec > 0 ? "target_anchored_survival" : (mlPromptSamples >= 5 ? "supervised_bayesian_prompt" : "trajectory_survival") },
+                { "mlActive", mlPromptSamples >= 5 },
+                { "mlSampleCount", mlPromptSamples },
+                { "mlPredTotalSec", (int)Math.Round(mlPromptPredSec) },
+                { "mlTopFactors", mlPromptFactors },
                 { "phaseLabel", inferredPhase },
                 { "localStageSummary", "当前动作: " + GetStr(state, "currentActivity", inferredPhase) },
                 { "progressBar", RenderBar(fallbackPct, 16) }
@@ -1791,6 +1955,15 @@ namespace AntigravityTaskEta
         {
             if (d != null && d.ContainsKey(key) && d[key] != null)
                 return Convert.ToString(d[key]);
+            return def;
+        }
+
+        private static double GetDouble(Dictionary<string, object> d, string key, double def)
+        {
+            if (d != null && d.ContainsKey(key) && d[key] != null)
+            {
+                try { return Convert.ToDouble(d[key]); } catch { }
+            }
             return def;
         }
 
