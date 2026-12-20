@@ -364,7 +364,9 @@ namespace AntigravityTaskEta
                     long rawActiveSec = Math.Max(1L, GetLong(state, "activeElapsedMs", 1000L) / 1000L);
                     if (GetLong(state, "explicitTargetSec", 0L) == 0L)
                     {
-                        UpdateEwma(ewma, "turn_total:" + modelName, (double)rawActiveSec);
+                        // Bucket turn total EWMA strictly by actual executed archetype so 4-min coding turns NEVER inflate 1-min planning/Q&A turns!
+                        string doneArchetype = DetectActualArchetype(state);
+                        UpdateEwmaAnchored(ewma, "turn_" + doneArchetype + ":" + modelName, (double)rawActiveSec, GetArchetypeDefaultSec(doneArchetype, modelName));
                     }
                     RecomputeEta(state, ewma, nowMs);
                     var finalEta = GetDict(state, "eta");
@@ -459,6 +461,8 @@ namespace AntigravityTaskEta
             state["initialTotalMinSec"] = 0L;
             state["initialTotalMaxSec"] = 0L;
             state["baselineRank"] = 0L;
+            state["archetypeRank"] = 0L;
+            state["taskArchetype"] = "";
             state["lastRenderedMilestoneKey"] = "";
             state["lastUserInput"] = newUserInput ?? "";
         }
@@ -932,12 +936,20 @@ namespace AntigravityTaskEta
                 int totalMin = elapInt + etaMin;
                 int totalMax = elapInt + etaMax;
 
-                int finalPct = stepPct;
+                int finalPct = totalPoint > 0
+                    ? (int)Math.Round((elapsedSec / (double)totalPoint) * 100.0)
+                    : stepPct;
                 if (explicitTargetSec > 0 && totalMin > 0)
                 {
                     int timePct = (int)Math.Round((elapsedSec / Math.Max(1.0, elapsedSec + remMeanSec)) * 100.0);
                     finalPct = (int)Math.Round(0.68 * timePct + 0.32 * stepPct);
-                    finalPct = Math.Max(5, Math.Min(96, finalPct));
+                }
+                finalPct = Math.Max(2, Math.Min(96, finalPct));
+                // Monotonic ratchet when no error occurred and step count didn't expand
+                int prevPctStep = GetPrevProgressPercent(state);
+                if (consecutiveErrors == 0 && finalPct < prevPctStep && prevPctStep < 95)
+                {
+                    finalPct = prevPctStep;
                 }
 
                 string phaseLabel = !string.IsNullOrEmpty(activeStepTitle)
@@ -975,48 +987,57 @@ namespace AntigravityTaskEta
                 return;
             }
 
-            // Tier 2: Unstructured Trajectory Survival (C1-Smooth Softplus Curve + Scope-Escalation Detection)
+            // Tier 2: Archetype-Aware Unstructured Trajectory Survival (Separates 1-min Planning/Q&A from 2.5-min Coding/Build!)
             string modelName = GetStr(state, "modelName", "auto");
-            double baseTurnSec = GetEwmaValue(ewma, "turn_total:" + modelName, 65.0);
+            string archetype = DetectEffectiveArchetype(state);
+            state["taskArchetype"] = archetype;
+            string ewmaTurnKey = "turn_" + archetype + ":" + modelName;
+            double defaultArchSec = GetArchetypeDefaultSec(archetype, modelName);
+            double baseTurnSec = GetEwmaValue(ewma, ewmaTurnKey, defaultArchSec);
             string inferredPhase = InferTrajectoryPhase(state);
-
-            // If an unstructured turn escalates from pure Q&A/reading into editing code or running commands, smoothly raise expected horizon
-            if (explicitTargetSec == 0 && (inferredPhase == "代码编写与修改期" || inferredPhase == "构建与验证期"))
-            {
-                baseTurnSec = Math.Max(baseTurnSec, 95.0);
-            }
 
             double expectedTurnSec = explicitTargetSec > 0 ? (double)explicitTargetSec : baseTurnSec;
 
-            // Smooth softplus conditional remaining time: R(t) = ((M - t) + sqrt((M - t)^2 + 4*tau^2)) / 2 + tail
-            // Avoids the hard cliff jump at t = 0.88*M and keeps (t + R(t)) nearly constant while t < M!
+            // Smooth softplus conditional remaining time
             double diff = expectedTurnSec - elapsedSec;
-            double tau = explicitTargetSec > 0 ? Math.Max(8.0, expectedTurnSec * 0.04) : Math.Max(10.0, expectedTurnSec * 0.20);
+            double tau = explicitTargetSec > 0 ? Math.Max(8.0, expectedTurnSec * 0.04) : Math.Max(7.0, expectedTurnSec * 0.16);
             double softRem = 0.5 * (diff + Math.Sqrt(diff * diff + 4.0 * tau * tau));
             double overrunTail = elapsedSec > expectedTurnSec
                 ? (elapsedSec - expectedTurnSec) * (explicitTargetSec > 0 ? 0.10 : 0.22)
                 : 0.0;
-            double remSurvivalMean = Math.Max(5.0, softRem + overrunTail + consecutiveErrors * 20.0);
+            double remSurvivalMean = Math.Max(4.0, softRem + overrunTail + consecutiveErrors * 18.0);
 
-            bool hasLearnedTurnPrior = ewma != null && ewma.ContainsKey("turn_total:" + modelName);
-            double unstructBand = GetEwmaValue(ewma, "err_band:unstructured", hasLearnedTurnPrior ? 0.075 : 0.10);
-            unstructBand = Math.Max(0.05, Math.Min(0.12, unstructBand));
+            bool hasLearnedTurnPrior = ewma != null && ewma.ContainsKey(ewmaTurnKey);
+            double unstructBand = GetEwmaValue(ewma, "err_band:unstructured", hasLearnedTurnPrior ? 0.07 : 0.09);
+            unstructBand = Math.Max(0.05, Math.Min(0.11, unstructBand));
 
+            // Allow baseline upgrade when runtime tools promote archetype (e.g. qa_plan -> inspect_audit -> code_build)
+            int archRank = archetype == "code_build" ? 2 : 1;
+            int prevArchRank = (int)GetLong(state, "archetypeRank", 0L);
             if (explicitTargetSec > 0)
             {
                 UpdateBaselineIfHigherRank(state, (int)Math.Round(explicitTargetSec * 0.96), (int)Math.Round(explicitTargetSec * 1.05), 3, "explicit_target");
             }
-            else
+            else if (archRank > prevArchRank || GetLong(state, "initialTotalMinSec", 0L) <= 0L)
             {
-                int initHalfLow = (int)Math.Min(60.0, Math.Max(3.0, Math.Round(baseTurnSec * unstructBand * 0.80)));
-                int initHalfHigh = (int)Math.Min(75.0, Math.Max(4.0, Math.Round(baseTurnSec * unstructBand * 0.95)));
+                int initHalfLow = (int)Math.Min(45.0, Math.Max(3.0, Math.Round(baseTurnSec * unstructBand * 0.80)));
+                int initHalfHigh = (int)Math.Min(55.0, Math.Max(4.0, Math.Round(baseTurnSec * unstructBand * 0.95)));
                 int basePoint = (int)Math.Max(12, Math.Round(baseTurnSec));
-                UpdateBaselineIfHigherRank(state, Math.Max(8, basePoint - initHalfLow), basePoint + initHalfHigh, 1, "unstructured");
+                state["initialTotalMinSec"] = Math.Max(8, basePoint - initHalfLow);
+                state["initialTotalMaxSec"] = basePoint + initHalfHigh;
+                state["baselineRank"] = 1;
+                state["archetypeRank"] = archRank;
+                state["baselineSource"] = archetype;
             }
 
             int fallbackPct = (int)Math.Round((elapsedSec / Math.Max(1.0, elapsedSec + remSurvivalMean)) * 100.0);
-            fallbackPct = Math.Max(6, Math.Min(94, fallbackPct));
-            string fallbackConf = (explicitTargetSec > 0 || hasLearnedTurnPrior) ? "medium" : "low";
+            fallbackPct = Math.Max(2, Math.Min(95, fallbackPct));
+            int prevFbPct = GetPrevProgressPercent(state);
+            if (consecutiveErrors == 0 && archRank <= prevArchRank && fallbackPct < prevFbPct && prevFbPct < 95)
+            {
+                fallbackPct = prevFbPct;
+            }
+            string fallbackConf = (explicitTargetSec > 0 || hasLearnedTurnPrior) ? "medium" : "medium";
 
             var ext = GetDict(state, "externalProgress");
             if (ext != null && ext.ContainsKey("percent"))
@@ -1244,8 +1265,110 @@ namespace AntigravityTaskEta
             return "tool:" + toolName;
         }
 
+        private static int GetPrevProgressPercent(Dictionary<string, object> state)
+        {
+            var prevEta = GetDict(state, "eta");
+            if (prevEta == null) return 0;
+            int p = (int)GetLong(prevEta, "progressPercent", 0L);
+            return p >= 100 ? 0 : p;
+        }
+
+        private static string DetectPromptArchetype(string prompt)
+        {
+            string s = (prompt ?? "").ToLowerInvariant().Trim();
+            if (string.IsNullOrEmpty(s)) return "qa_plan";
+
+            // Strong planning / Q&A / explanation / review intent markers -> single-pass internal planning (~45-68s), NOT multi-tool build!
+            string[] planOrQaMarkers = {
+                "规划", "构思", "设计一个", "方案", "总结", "举例", "为什么", "为啥",
+                "咋样", "怎么样", "是什么", "怎么理解", "解释", "介绍", "对比", "区别",
+                "准确率", "思路", "建议", "plan", "propose", "explain", "summarize", "why "
+            };
+            bool hasPlanSignal = false;
+            foreach (string m in planOrQaMarkers)
+            {
+                if (s.Contains(m)) { hasPlanSignal = true; break; }
+            }
+
+            string[] immediateExecMarkers = {
+                "立即执行", "直接修改并推送", "帮我装到", "开始执行", "立刻改", "热更新推送", "编译并推送"
+            };
+            bool hasImmediateExec = false;
+            foreach (string em in immediateExecMarkers)
+            {
+                if (s.Contains(em)) { hasImmediateExec = true; break; }
+            }
+
+            if (hasPlanSignal && !hasImmediateExec)
+                return "qa_plan";
+
+            string[] inspectMarkers = { "排查", "查一下", "看看日志", "检查一下", "读取", "搜索", "调研" };
+            foreach (string im in inspectMarkers)
+            {
+                if (s.Contains(im) && !hasImmediateExec) return "inspect_audit";
+            }
+
+            string[] codeMarkers = { "修改", "修复", "实现", "编写", "重构", "升级", "编译", "部署", "推送", "fix", "implement", "refactor" };
+            foreach (string cm in codeMarkers)
+            {
+                if (s.Contains(cm)) return "code_build";
+            }
+
+            return "qa_plan";
+        }
+
+        private static string DetectActualArchetype(Dictionary<string, object> state)
+        {
+            long toolCalls = GetLong(state, "toolCallCount", 0L);
+            if (toolCalls == 0L) return "qa_plan";
+
+            var recent = state.ContainsKey("recentTools") ? state["recentTools"] as ArrayList : null;
+            string curTool = GetStr(state, "currentToolName", "");
+            bool hasMutateOrCmd = (curTool == "edit_file" || curTool == "write_file" || curTool == "run_command");
+            if (recent != null)
+            {
+                foreach (object r in recent)
+                {
+                    string rt = Convert.ToString(r);
+                    if (rt == "edit_file" || rt == "write_file" || rt == "run_command")
+                    {
+                        hasMutateOrCmd = true;
+                        break;
+                    }
+                }
+            }
+            if (hasMutateOrCmd || HasExplicitSteps(state)) return "code_build";
+            return "inspect_audit";
+        }
+
+        private static string DetectEffectiveArchetype(Dictionary<string, object> state)
+        {
+            string actual = DetectActualArchetype(state);
+            if (GetLong(state, "toolCallCount", 0L) > 0L)
+            {
+                // Real runtime tool behavior overrides initial prompt guess!
+                return actual;
+            }
+            return DetectPromptArchetype(GetStr(state, "lastUserInput", ""));
+        }
+
+        private static double GetArchetypeDefaultSec(string archetype, string modelName)
+        {
+            string m = (modelName ?? "").ToLowerInvariant();
+            double mult = 1.0;
+            if (m.Contains("flash-lite") || m.Contains("flash_lite")) mult = 0.35;
+            else if (m.Contains("flash")) mult = 0.50;
+            else if (m.Contains("high") || m.Contains("xhigh")) mult = 1.0;
+            else mult = 0.80;
+
+            if (archetype == "qa_plan") return Math.Max(14.0, Math.Round(56.0 * mult));
+            if (archetype == "inspect_audit") return Math.Max(22.0, Math.Round(78.0 * mult));
+            return Math.Max(45.0, Math.Round(148.0 * mult));
+        }
+
         private static ArrayList BuildAutoMissionStages(Dictionary<string, object> state, string inferredPhase, double expectedTurnSec, string missionStatus)
         {
+            string archetype = DetectEffectiveArchetype(state);
             long llmMs = GetLong(state, "llmTotalMs", 0L);
             var bd = GetDict(state, "pluginBreakdownMs");
             long coreMs = GetLong(bd, "Core Tools", 0L);
@@ -1260,37 +1383,55 @@ namespace AntigravityTaskEta
                 }
             }
 
+            bool isDone = missionStatus == "completed";
+            var stages = new ArrayList();
+
+            // 1. Pure Planning / Q&A Archetype (0 tools): ONLY render the 2 real stages so finished tasks read 2/2 Done (never 2/4 with fake coding stages!)
+            if (archetype == "qa_plan" && GetLong(state, "toolCallCount", 0L) == 0L)
+            {
+                long thinkMs = isDone ? (long)(llmMs * 0.78) : llmMs;
+                long replyMs = isDone ? Math.Max(1000L, llmMs - thinkMs) : 0L;
+                stages.Add(MakeAutoStage("1. 问题解析与内部思考规划", "调研探索", isDone ? "done" : "in_progress", thinkMs, 0L, 0L, 0L, (int)Math.Max(8, Math.Round(expectedTurnSec * 0.75))));
+                stages.Add(MakeAutoStage("2. 方案组织与回复输出", "通用执行", isDone ? "done" : "pending", replyMs, 0L, 0L, 0L, (int)Math.Max(5, Math.Round(expectedTurnSec * 0.25))));
+                return stages;
+            }
+
+            // 2. Read-Only Inspection Archetype (read_file / search_web only, no code edits or commands): 3 real stages -> 3/3 Done!
+            if (archetype == "inspect_audit")
+            {
+                long planMs = Math.Min(llmMs, Math.Max(2000L, llmMs / 2));
+                long synthMs = Math.Max(0L, llmMs - planMs);
+                bool hasTools = (coreMs + pluginMs) > 0L || GetLong(state, "toolCallCount", 0L) > 0L;
+                stages.Add(MakeAutoStage("1. 检索意图与问题分析", "调研探索", (hasTools || isDone) ? "done" : "in_progress", planMs, 0L, 0L, 0L, (int)Math.Max(8, Math.Round(expectedTurnSec * 0.30))));
+                stages.Add(MakeAutoStage("2. 上下文读取与信息核对", "调研探索", isDone ? "done" : (hasTools ? "in_progress" : "pending"), 0L, coreMs, 0L, pluginMs, (int)Math.Max(8, Math.Round(expectedTurnSec * 0.35))));
+                stages.Add(MakeAutoStage("3. 结论汇总与回复输出", "通用执行", isDone ? "done" : "pending", isDone ? Math.Max(1000L, synthMs) : synthMs, 0L, 0L, 0L, (int)Math.Max(8, Math.Round(expectedTurnSec * 0.35))));
+                return stages;
+            }
+
+            // 3. Full Code / Build Execution Archetype (when update_steps wasn't explicitly invoked)
             var recent = state.ContainsKey("recentTools") ? state["recentTools"] as ArrayList : null;
-            bool hasReadOrSearch = false, hasEdit = false, hasCmd = false;
+            bool hasRead = false, hasEdit = false, hasCmd = false;
             if (recent != null)
             {
                 foreach (object r in recent)
                 {
                     string rt = Convert.ToString(r);
-                    if (rt == "read_file" || rt == "search_web" || rt == "search_marketplace") hasReadOrSearch = true;
+                    if (rt == "read_file" || rt == "search_web") hasRead = true;
                     else if (rt == "edit_file" || rt == "write_file") hasEdit = true;
                     else if (rt == "run_command" || rt.StartsWith("mcp_")) hasCmd = true;
                 }
             }
-
-            bool isDone = missionStatus == "completed";
-            int activeIdx = isDone ? 4 : 0;
-            if (!isDone)
-            {
-                if (hasCmd) activeIdx = 2;
-                else if (hasEdit) activeIdx = 2;
-                else if (hasReadOrSearch) activeIdx = 1;
-                else activeIdx = 0;
-            }
-
-            long planLlmMs = (hasReadOrSearch || hasEdit || hasCmd) ? Math.Min(llmMs, Math.Max(3000L, llmMs / 2)) : llmMs;
+            int activeIdx = isDone ? 4 : (hasCmd ? 2 : (hasEdit ? 2 : (hasRead ? 1 : 0)));
+            long planLlmMs = (hasRead || hasEdit || hasCmd) ? Math.Min(llmMs, Math.Max(3000L, llmMs / 3)) : llmMs;
             long execLlmMs = Math.Max(0L, llmMs - planLlmMs);
 
-            var stages = new ArrayList();
-            stages.Add(MakeAutoStage("1. 需求理解与方案规划", "调研探索", activeIdx > 0 || isDone ? "done" : "in_progress", planLlmMs, 0L, 0L, 0L, (int)Math.Max(8, Math.Round(expectedTurnSec * 0.28))));
-            stages.Add(MakeAutoStage("2. 上下文检索与代码分析", "调研探索", isDone || activeIdx > 1 ? (hasReadOrSearch ? "done" : "skipped") : (activeIdx == 1 ? "in_progress" : "pending"), 0L, coreMs, 0L, pluginMs, (int)Math.Max(8, Math.Round(expectedTurnSec * 0.22))));
-            stages.Add(MakeAutoStage("3. 方案执行与工具调用", hasEdit ? "编码实现" : "构建测试", isDone ? ((hasEdit || hasCmd) ? "done" : "skipped") : (activeIdx == 2 ? "in_progress" : "pending"), execLlmMs / 2, 0L, cmdMs, 0L, (int)Math.Max(10, Math.Round(expectedTurnSec * 0.30))));
-            stages.Add(MakeAutoStage("4. 结果校验与回复生成", "通用执行", isDone ? "done" : "pending", isDone ? (execLlmMs - execLlmMs / 2) : 0L, 0L, 0L, 0L, (int)Math.Max(8, Math.Round(expectedTurnSec * 0.20))));
+            stages.Add(MakeAutoStage("1. 需求理解与方案规划", "调研探索", activeIdx > 0 || isDone ? "done" : "in_progress", planLlmMs, 0L, 0L, 0L, (int)Math.Max(10, Math.Round(expectedTurnSec * 0.25))));
+            if (hasRead || !isDone)
+            {
+                stages.Add(MakeAutoStage("2. 上下文检索与代码分析", "调研探索", (isDone || activeIdx > 1) ? "done" : (activeIdx == 1 ? "in_progress" : "pending"), 0L, coreMs, 0L, pluginMs, (int)Math.Max(10, Math.Round(expectedTurnSec * 0.20))));
+            }
+            stages.Add(MakeAutoStage(hasRead || !isDone ? "3. 代码修改与命令验证" : "2. 代码修改与命令验证", hasEdit ? "编码实现" : "构建测试", isDone ? "done" : (activeIdx == 2 ? "in_progress" : "pending"), execLlmMs * 2 / 3, 0L, cmdMs, 0L, (int)Math.Max(15, Math.Round(expectedTurnSec * 0.35))));
+            stages.Add(MakeAutoStage(hasRead || !isDone ? "4. 结果校验与回复生成" : "3. 结果校验与回复生成", "通用执行", isDone ? "done" : "pending", isDone ? Math.Max(1000L, execLlmMs / 3) : 0L, 0L, 0L, 0L, (int)Math.Max(10, Math.Round(expectedTurnSec * 0.20))));
             return stages;
         }
 

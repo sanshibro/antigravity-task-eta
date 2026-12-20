@@ -503,11 +503,26 @@ namespace AntigravityTaskEta
                     ? Math.Max(liveRemMin + 3, oldRemMax - deltaElapsedSec)
                     : Math.Max(liveRemMin + 4, (int)Math.Round(liveRemPoint * 1.10));
 
+                int liveTotalPoint = liveElapsedSec + liveRemPoint;
+                int prevPct = eta.ContainsKey("progressPercent") ? Convert.ToInt32(eta["progressPercent"]) : 2;
+                int livePct = liveTotalPoint > 0
+                    ? (int)Math.Round((liveElapsedSec / (double)liveTotalPoint) * 100.0)
+                    : prevPct;
+                livePct = Math.Max(2, Math.Min(96, livePct));
+                if (status != "retrying" && livePct < prevPct && prevPct < 96)
+                {
+                    livePct = prevPct;
+                }
+                int filled = Math.Max(0, Math.Min(16, (int)Math.Round((livePct / 100.0) * 16)));
+                string liveBar = new string('\u2588', filled) + new string('\u2591', 16 - filled);
+
+                eta["progressPercent"] = livePct;
+                eta["progressBar"] = liveBar;
                 eta["elapsedSec"] = liveElapsedSec;
                 eta["etaPointSec"] = liveRemPoint;
                 eta["etaMinSec"] = liveRemMin;
                 eta["etaMaxSec"] = liveRemMax;
-                eta["totalPointSec"] = liveElapsedSec + liveRemPoint;
+                eta["totalPointSec"] = liveTotalPoint;
                 eta["totalMinSec"] = liveElapsedSec + liveRemMin;
                 eta["totalMaxSec"] = liveElapsedSec + liveRemMax;
             }
