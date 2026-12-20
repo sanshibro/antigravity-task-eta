@@ -247,16 +247,18 @@ def should_start_new_mission(state: dict, new_input: str) -> bool:
 
 def classify_step_category(title: str) -> str:
     low = (title or "").lower()
-    if any(k in low for k in ("语法", "教案", "试卷", "题库", "练习", "专题", "文档", "文章", "排版", "简历", "翻译", "pdf", "docx", "ppt", "markdown", "readme", "worksheet", "grammar")):
-        return "content"
-    if any(k in low for k in ("测试", "压测", "构建", "编译", "验证", "仿真", "求解", "检查", "巡检", "test", "stress", "build", "compile", "verify", "lint", "fea", "sim")):
-        return "verification"
     if any(k in low for k in ("部署", "推送", "发布", "打包", "热更新", "deploy", "push", "publish", "release")):
         return "deployment"
+    if any(k in low for k in ("语法", "教案", "试卷", "题库", "练习", "专题", "文档", "文章", "排版", "简历", "翻译", "图表", "可视化", "结论", "报告", "pdf", "docx", "ppt", "markdown", "readme", "worksheet", "grammar", "chart", "report")):
+        return "content"
+    if ("脚本" in low or "script" in low) and any(k in low for k in ("构建", "编写", "创建", "实现")):
+        return "coding"
+    if any(k in low for k in ("调研", "探索", "分析", "读取", "检索", "采集", "扫描", "research", "inspect", "explore", "analyze", "search", "read")):
+        return "research"
+    if any(k in low for k in ("测试", "压测", "实测", "回测", "构建", "编译", "验证", "仿真", "求解", "检查", "巡检", "test", "stress", "build", "compile", "verify", "lint", "fea", "sim")):
+        return "verification"
     if any(k in low for k in ("编写", "实现", "修改", "重构", "升级", "创建", "设计", "开发", "初始化", "implement", "write", "edit", "refactor", "upgrade", "create", "author", "scaffold")):
         return "coding"
-    if any(k in low for k in ("调研", "探索", "分析", "读取", "检索", "research", "inspect", "explore", "analyze", "search", "read")):
-        return "research"
     return "default"
 
 
@@ -607,7 +609,7 @@ def main() -> int:
         if evt == "PreInvocation" and inv_num == 0:
             if should_start_new_mission(state, last_input):
                 prev_cum = int(state.get("cumulativeSessionSteps", 0) or 0) + int(state.get("invocationCount", 0) or 0) + int(state.get("toolCallCount", 0) or 0)
-                prev_dur = int(state.get("activeElapsedMs", 0) or 0) // 1000
+                prev_dur = min(260, int(state.get("activeElapsedMs", 0) or 0) // 1000)
                 if prev_dur >= 4:
                     state["prevMissionElapsedSec"] = prev_dur
                 state["cumulativeSessionSteps"] = prev_cum

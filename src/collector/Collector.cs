@@ -547,10 +547,12 @@ namespace AntigravityTaskEta
             double prevConvEwma = GetDouble(state, "convEwmaSec", 0.0);
             if (prevDurSec >= 4L && prevDurSec <= 2400L)
             {
-                state["prevMissionElapsedSec"] = prevDurSec;
+                // Cap single mega-turn outliers at 260s when updating session momentum so one 18-min build doesn't inflate subsequent 3-min tasks to 9m!
+                double cappedForMomentum = Math.Min(260.0, (double)prevDurSec);
+                state["prevMissionElapsedSec"] = (long)Math.Round(cappedForMomentum);
                 state["convEwmaSec"] = prevConvEwma > 2.0
-                    ? Math.Round(0.42 * prevDurSec + 0.58 * prevConvEwma, 2)
-                    : (double)prevDurSec;
+                    ? Math.Round(0.38 * cappedForMomentum + 0.62 * Math.Min(260.0, prevConvEwma), 2)
+                    : cappedForMomentum;
             }
 
             state["missionStartedAtMs"] = nowMs;
@@ -863,7 +865,7 @@ namespace AntigravityTaskEta
             long activeElapsedMs = GetLong(state, "activeElapsedMs", 0L);
             long missionStartedAtMs = GetLong(state, "missionStartedAtMs", nowMs);
             long priorSessionSteps = GetLong(state, "cumulativeSessionSteps", 0L);
-            double prevMissionSec = GetDouble(state, "convEwmaSec", (double)GetLong(state, "prevMissionElapsedSec", 0L));
+            double prevMissionSec = Math.Min(260.0, GetDouble(state, "convEwmaSec", (double)GetLong(state, "prevMissionElapsedSec", 0L)));
             string missionPrompt = GetStr(state, "lastUserInput", "");
             int mlPromptSamples = mlModel != null ? (int)GetLong(mlModel, "promptSampleCount", 0L) : 0;
             int mlStepsSamples = mlModel != null ? (int)GetLong(mlModel, "stepsSampleCount", 0L) : 0;
@@ -950,14 +952,18 @@ namespace AntigravityTaskEta
                 }
 
                 // Supervised Model B calibration over structured step plan + context depth + domain features!
+                // Prevent double-counting inflation: when workspace category EWMAs are already learned on this host,
+                // cap upward multiplier at 1.16x while preserving 0.45x downward de-biasing for lightweight doc/chart tasks!
+                bool hasLearnedCatBuckets = ewma != null && (ewma.ContainsKey("cat:coding") || ewma.ContainsKey("cat:verification"));
+                double maxUpScale = hasLearnedCatBuckets ? 1.16 : 1.45;
                 double[] stepsX = SupervisedEtaEngine.ExtractStepsFeatures(steps, rawEwmaPriorSum, missionPrompt, false, priorSessionSteps, prevMissionSec, activeModel);
                 double epStdSteps;
                 double mlStepsPredSec = SupervisedEtaEngine.PredictStepsSec(mlModel, stepsX, out epStdSteps);
                 double mlStepScale = 1.0;
                 if (mlStepsSamples >= 5 && rawEwmaPriorSum > 5.0)
                 {
-                    double targetBlendedSum = 0.74 * mlStepsPredSec + 0.26 * rawEwmaPriorSum;
-                    mlStepScale = Math.Max(0.42, Math.Min(1.85, targetBlendedSum / rawEwmaPriorSum));
+                    double targetBlendedSum = 0.68 * mlStepsPredSec + 0.32 * rawEwmaPriorSum;
+                    mlStepScale = Math.Max(0.45, Math.Min(maxUpScale, targetBlendedSum / rawEwmaPriorSum));
                 }
                 ArrayList mlStepFactors = SupervisedEtaEngine.ExplainTopFactors(mlModel, stepsX, true);
 
@@ -1372,20 +1378,29 @@ namespace AntigravityTaskEta
         private static string ClassifyStepCategory(string title)
         {
             string lower = (title ?? "").ToLowerInvariant();
-            string[] docKw = { "语法", "教案", "试卷", "题库", "练习", "专题", "文档", "文章", "排版", "简历", "翻译", "总结", "汇报", "pdf", "docx", "ppt", "markdown", "readme", "worksheet", "grammar" };
-            foreach (string k in docKw) if (lower.Contains(k)) return "content";
-
-            string[] verifyKw = { "测试", "压测", "实测", "校准", "基准", "回归", "断言", "对比", "构建", "编译", "验证", "仿真", "求解", "检查", "巡检", "test", "stress", "benchmark", "calibrat", "build", "compile", "verify", "lint", "fea", "sim" };
-            foreach (string k in verifyKw) if (lower.Contains(k)) return "verification";
-
-            string[] codeKw = { "编写", "实现", "修改", "修复", "重构", "升级", "调优", "迭代", "创建", "设计", "开发", "初始化", "implement", "write", "edit", "fix", "refactor", "upgrade", "tune", "create", "author", "scaffold" };
-            foreach (string k in codeKw) if (lower.Contains(k)) return "coding";
-
-            string[] resKw = { "调研", "探索", "分析", "审计", "排查", "定位", "诊断", "读取", "检索", "research", "inspect", "audit", "explore", "analyze", "search", "read" };
-            foreach (string k in resKw) if (lower.Contains(k)) return "research";
-
+            // 1. Deployment / Git release steps first (e.g. "发布版本与回测报告", "推送至 GitHub")
             string[] deployKw = { "部署", "推送", "发布", "打包", "热更新", "deploy", "push", "publish", "release" };
             foreach (string k in deployKw) if (lower.Contains(k)) return "deployment";
+
+            // 2. Document, visualization chart, report & conclusion steps (avoid misclassifying "生成实测对比图表/报告" as a 103s verification suite!)
+            string[] docKw = { "语法", "教案", "试卷", "题库", "练习", "专题", "文档", "文章", "排版", "简历", "翻译", "总结", "汇报", "图表", "可视化", "结论", "报告", "pdf", "docx", "ppt", "markdown", "readme", "worksheet", "grammar", "chart", "report" };
+            foreach (string k in docKw) if (lower.Contains(k)) return "content";
+
+            // 3. Authoring scripts or code (avoid misclassifying "构建测试脚本" as running a full soak suite!)
+            if ((lower.Contains("脚本") || lower.Contains("script")) && (lower.Contains("构建") || lower.Contains("编写") || lower.Contains("创建") || lower.Contains("实现")))
+                return "coding";
+
+            // 4. Research / data scanning / analysis
+            string[] resKw = { "调研", "探索", "分析", "审计", "排查", "定位", "诊断", "读取", "检索", "采集", "扫描", "research", "inspect", "audit", "explore", "analyze", "search", "read" };
+            foreach (string k in resKw) if (lower.Contains(k)) return "research";
+
+            // 5. Execution of compilation, benchmarks, tests & verification
+            string[] verifyKw = { "测试", "压测", "实测", "校准", "基准", "回归", "断言", "对比", "构建", "编译", "验证", "仿真", "求解", "检查", "巡检", "回测", "test", "stress", "benchmark", "calibrat", "build", "compile", "verify", "lint", "fea", "sim" };
+            foreach (string k in verifyKw) if (lower.Contains(k)) return "verification";
+
+            // 6. Code implementation & refactoring
+            string[] codeKw = { "编写", "实现", "修改", "修复", "重构", "升级", "调优", "迭代", "创建", "设计", "开发", "初始化", "implement", "write", "edit", "fix", "refactor", "upgrade", "tune", "create", "author", "scaffold" };
+            foreach (string k in codeKw) if (lower.Contains(k)) return "coding";
 
             return "default";
         }
