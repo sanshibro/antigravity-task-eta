@@ -1,0 +1,291 @@
+{
+    "test1_docPdf":  {
+                         "ewmaMidPredSec":  48,
+                         "mlPctRmse":  25.54,
+                         "curve":  [
+                                       {
+                                           "wallSec":  1.22,
+                                           "mlPredTotal":  85,
+                                           "ewmaPct":  2,
+                                           "ewmaPredTotal":  129,
+                                           "mlPct":  2,
+                                           "mlFactors":  "前序任务耗时惯性 (-21%) | 文档/题库领域降权 (-18%) | 长会话上下文深度 (-13%)"
+                                       },
+                                       {
+                                           "wallSec":  2.19,
+                                           "mlPredTotal":  85,
+                                           "ewmaPct":  2,
+                                           "ewmaPredTotal":  129,
+                                           "mlPct":  2,
+                                           "mlFactors":  "前序任务耗时惯性 (-21%) | 文档/题库领域降权 (-18%) | 长会话上下文深度 (-13%)"
+                                       },
+                                       {
+                                           "wallSec":  3.21,
+                                           "mlPredTotal":  85,
+                                           "ewmaPct":  2,
+                                           "ewmaPredTotal":  129,
+                                           "mlPct":  4,
+                                           "mlFactors":  "前序任务耗时惯性 (-21%) | 文档/题库领域降权 (-18%) | 长会话上下文深度 (-13%)"
+                                       },
+                                       {
+                                           "wallSec":  4.2,
+                                           "mlPredTotal":  34,
+                                           "ewmaPct":  8,
+                                           "ewmaPredTotal":  48,
+                                           "mlPct":  12,
+                                           "mlFactors":  "前序任务耗时惯性 (-18%) | 文档/题库领域降权 (-18%) | 长会话上下文深度 (-13%)"
+                                       },
+                                       {
+                                           "wallSec":  5.16,
+                                           "mlPredTotal":  34,
+                                           "ewmaPct":  10,
+                                           "ewmaPredTotal":  48,
+                                           "mlPct":  15,
+                                           "mlFactors":  "前序任务耗时惯性 (-18%) | 文档/题库领域降权 (-18%) | 长会话上下文深度 (-13%)"
+                                       },
+                                       {
+                                           "wallSec":  6.18,
+                                           "mlPredTotal":  34,
+                                           "ewmaPct":  12,
+                                           "ewmaPredTotal":  48,
+                                           "mlPct":  18,
+                                           "mlFactors":  "前序任务耗时惯性 (-18%) | 文档/题库领域降权 (-18%) | 长会话上下文深度 (-13%)"
+                                       },
+                                       {
+                                           "wallSec":  7.19,
+                                           "mlPredTotal":  34,
+                                           "ewmaPct":  15,
+                                           "ewmaPredTotal":  48,
+                                           "mlPct":  21,
+                                           "mlFactors":  "前序任务耗时惯性 (-18%) | 文档/题库领域降权 (-18%) | 长会话上下文深度 (-13%)"
+                                       },
+                                       {
+                                           "wallSec":  8.19,
+                                           "mlPredTotal":  34,
+                                           "ewmaPct":  17,
+                                           "ewmaPredTotal":  48,
+                                           "mlPct":  24,
+                                           "mlFactors":  "前序任务耗时惯性 (-18%) | 文档/题库领域降权 (-18%) | 长会话上下文深度 (-13%)"
+                                       },
+                                       {
+                                           "wallSec":  9.19,
+                                           "mlPredTotal":  33,
+                                           "ewmaPct":  26,
+                                           "ewmaPredTotal":  34,
+                                           "mlPct":  27,
+                                           "mlFactors":  "文档/题库领域降权 (-18%) | 前序任务耗时惯性 (-16%) | 长会话上下文深度 (-13%)"
+                                       },
+                                       {
+                                           "wallSec":  10.24,
+                                           "mlPredTotal":  33,
+                                           "ewmaPct":  29,
+                                           "ewmaPredTotal":  34,
+                                           "mlPct":  30,
+                                           "mlFactors":  "文档/题库领域降权 (-18%) | 前序任务耗时惯性 (-16%) | 长会话上下文深度 (-13%)"
+                                       },
+                                       {
+                                           "wallSec":  11.2,
+                                           "mlPredTotal":  33,
+                                           "ewmaPct":  32,
+                                           "ewmaPredTotal":  34,
+                                           "mlPct":  33,
+                                           "mlFactors":  "文档/题库领域降权 (-18%) | 前序任务耗时惯性 (-16%) | 长会话上下文深度 (-13%)"
+                                       },
+                                       {
+                                           "wallSec":  12.16,
+                                           "mlPredTotal":  33,
+                                           "ewmaPct":  35,
+                                           "ewmaPredTotal":  34,
+                                           "mlPct":  36,
+                                           "mlFactors":  "文档/题库领域降权 (-18%) | 前序任务耗时惯性 (-16%) | 长会话上下文深度 (-13%)"
+                                       },
+                                       {
+                                           "wallSec":  13.17,
+                                           "mlPredTotal":  25,
+                                           "ewmaPct":  52,
+                                           "ewmaPredTotal":  25,
+                                           "mlPct":  52,
+                                           "mlFactors":  "文档/题库领域降权 (-18%) | 前序任务耗时惯性 (-16%) | 长会话上下文深度 (-13%)"
+                                       },
+                                       {
+                                           "wallSec":  14.16,
+                                           "mlPredTotal":  25,
+                                           "ewmaPct":  56,
+                                           "ewmaPredTotal":  25,
+                                           "mlPct":  56,
+                                           "mlFactors":  "文档/题库领域降权 (-18%) | 前序任务耗时惯性 (-16%) | 长会话上下文深度 (-13%)"
+                                       },
+                                       {
+                                           "wallSec":  15.16,
+                                           "mlPredTotal":  25,
+                                           "ewmaPct":  60,
+                                           "ewmaPredTotal":  25,
+                                           "mlPct":  60,
+                                           "mlFactors":  "文档/题库领域降权 (-18%) | 前序任务耗时惯性 (-16%) | 长会话上下文深度 (-13%)"
+                                       }
+                                   ],
+                         "mlTopFactorsSample":  "前序任务耗时惯性 (-18%) | 文档/题库领域降权 (-18%) | 长会话上下文深度 (-13%)",
+                         "ewmaPctRmse":  27.61,
+                         "mlMidPredSec":  34,
+                         "actualSec":  16.41
+                     },
+    "test3_onlineRls":  [
+                            {
+                                "predictedInitialSec":  56,
+                                "actualSec":  25,
+                                "absErrorSec":  31,
+                                "onlineUpdates":  4,
+                                "episode":  1
+                            },
+                            {
+                                "predictedInitialSec":  44,
+                                "actualSec":  25,
+                                "absErrorSec":  19,
+                                "onlineUpdates":  5,
+                                "episode":  2
+                            },
+                            {
+                                "predictedInitialSec":  37,
+                                "actualSec":  25,
+                                "absErrorSec":  12,
+                                "onlineUpdates":  6,
+                                "episode":  3
+                            },
+                            {
+                                "predictedInitialSec":  33,
+                                "actualSec":  25,
+                                "absErrorSec":  8,
+                                "onlineUpdates":  7,
+                                "episode":  4
+                            }
+                        ],
+    "generatedAt":  "2026-12-20 18:13:40",
+    "test2_dynamicWrapup":  {
+                                "postVerifyMlRemMaeSec":  69.8,
+                                "postVerifyEwmaRemMaeSec":  121.8,
+                                "curve":  [
+                                              {
+                                                  "wallSec":  1.2,
+                                                  "ewmaRem":  139,
+                                                  "ewmaPct":  2,
+                                                  "mlRem":  137,
+                                                  "mlPct":  2
+                                              },
+                                              {
+                                                  "wallSec":  2.17,
+                                                  "ewmaRem":  138,
+                                                  "ewmaPct":  2,
+                                                  "mlRem":  136,
+                                                  "mlPct":  2
+                                              },
+                                              {
+                                                  "wallSec":  3.15,
+                                                  "ewmaRem":  137,
+                                                  "ewmaPct":  2,
+                                                  "mlRem":  135,
+                                                  "mlPct":  2
+                                              },
+                                              {
+                                                  "wallSec":  4.17,
+                                                  "ewmaRem":  136,
+                                                  "ewmaPct":  3,
+                                                  "mlRem":  134,
+                                                  "mlPct":  3
+                                              },
+                                              {
+                                                  "wallSec":  5.2,
+                                                  "ewmaRem":  135,
+                                                  "ewmaPct":  4,
+                                                  "mlRem":  133,
+                                                  "mlPct":  4
+                                              },
+                                              {
+                                                  "wallSec":  6.21,
+                                                  "ewmaRem":  134,
+                                                  "ewmaPct":  4,
+                                                  "mlRem":  132,
+                                                  "mlPct":  4
+                                              },
+                                              {
+                                                  "wallSec":  7.17,
+                                                  "ewmaRem":  133,
+                                                  "ewmaPct":  5,
+                                                  "mlRem":  131,
+                                                  "mlPct":  5
+                                              },
+                                              {
+                                                  "wallSec":  8.2,
+                                                  "ewmaRem":  132,
+                                                  "ewmaPct":  6,
+                                                  "mlRem":  130,
+                                                  "mlPct":  6
+                                              },
+                                              {
+                                                  "wallSec":  9.15,
+                                                  "ewmaRem":  131,
+                                                  "ewmaPct":  6,
+                                                  "mlRem":  129,
+                                                  "mlPct":  7
+                                              },
+                                              {
+                                                  "wallSec":  10.19,
+                                                  "ewmaRem":  130,
+                                                  "ewmaPct":  7,
+                                                  "mlRem":  128,
+                                                  "mlPct":  7
+                                              },
+                                              {
+                                                  "wallSec":  11.19,
+                                                  "ewmaRem":  129,
+                                                  "ewmaPct":  8,
+                                                  "mlRem":  127,
+                                                  "mlPct":  8
+                                              },
+                                              {
+                                                  "wallSec":  12.21,
+                                                  "ewmaRem":  128,
+                                                  "ewmaPct":  9,
+                                                  "mlRem":  76,
+                                                  "mlPct":  14
+                                              },
+                                              {
+                                                  "wallSec":  13.18,
+                                                  "ewmaRem":  127,
+                                                  "ewmaPct":  9,
+                                                  "mlRem":  75,
+                                                  "mlPct":  15
+                                              },
+                                              {
+                                                  "wallSec":  14.17,
+                                                  "ewmaRem":  126,
+                                                  "ewmaPct":  10,
+                                                  "mlRem":  74,
+                                                  "mlPct":  16
+                                              },
+                                              {
+                                                  "wallSec":  15.16,
+                                                  "ewmaRem":  125,
+                                                  "ewmaPct":  11,
+                                                  "mlRem":  73,
+                                                  "mlPct":  17
+                                              },
+                                              {
+                                                  "wallSec":  16.23,
+                                                  "ewmaRem":  124,
+                                                  "ewmaPct":  11,
+                                                  "mlRem":  72,
+                                                  "mlPct":  18
+                                              },
+                                              {
+                                                  "wallSec":  17.19,
+                                                  "ewmaRem":  123,
+                                                  "ewmaPct":  12,
+                                                  "mlRem":  71,
+                                                  "mlPct":  19
+                                              }
+                                          ],
+                                "ewmaPctRmse":  49.15,
+                                "mlPctRmse":  46.03,
+                                "actualSec":  18.44
+                            }
+}
