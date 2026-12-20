@@ -485,8 +485,17 @@ def recompute_eta(state: dict, ewma: dict, ts: int, ml: dict | None = None) -> N
     prompt_low = str(state.get("lastUserInput", "")).lower()
     has_code_tools = any(t in ("edit_file", "write_file", "run_command") for t in (state.get("recentTools") or []))
     has_read_tools = int(state.get("toolCallCount", 0)) > 0
-    archetype = "code_build" if (has_code_tools or any(k in prompt_low for k in ("修改", "修复", "开发", "实现", "编译", "构建", "推送", "fix", "implement", "build", "deploy"))) else ("inspect_audit" if has_read_tools else "qa_plan")
-    arch_default = 148.0 if archetype == "code_build" else (78.0 if archetype == "inspect_audit" else 56.0)
+    heavy_kw = any(k in prompt_low for k in ("编译", "构建", "压测", "实测", "回测", "重构", "升级", "推送", "部署", "发布", "多轮", "全面"))
+    quick_kw = any(k in prompt_low for k in ("画一个", "画个", "小垫片", "尽快", "快速", "简单", "生成一个"))
+    if has_code_tools:
+        archetype = "quick_make" if (not heavy_kw and int(state.get("toolCallCount", 0)) <= 6) else "code_build"
+    elif quick_kw and not heavy_kw:
+        archetype = "quick_make"
+    elif any(k in prompt_low for k in ("修改", "修复", "开发", "实现", "编译", "构建", "推送", "fix", "implement", "build", "deploy")):
+        archetype = "code_build" if heavy_kw else "quick_make"
+    else:
+        archetype = "inspect_audit" if has_read_tools else "qa_plan"
+    arch_default = 156.0 if archetype == "code_build" else (88.0 if archetype == "quick_make" else (78.0 if archetype == "inspect_audit" else 56.0))
     ewma_turn = float(ewma.get(f"turn_{archetype}:{model_name}", arch_default))
     px = extract_prompt_features(
         ewma_turn,

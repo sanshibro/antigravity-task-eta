@@ -197,8 +197,11 @@ namespace AntigravityTaskEta
             string clean = CleanUserPrompt(rawPrompt);
             string low = clean.ToLowerInvariant();
             if (string.IsNullOrEmpty(low)) return "qa_plan";
-            if (ContainsAny(low, "修改", "修复", "实现", "开发", "编写", "重构", "升级", "编译", "构建", "测试", "压测", "实测", "推送", "部署", "安装", "装到", "创建", "生成", "做起来", "开始", "继续", "体验", "fix", "implement", "build", "test", "deploy", "create"))
-                return "code_build";
+            bool heavy = ContainsAny(low, "编译", "构建", "压测", "实测", "回测", "重构", "升级", "推送", "部署", "发布", "多轮", "全面", "监督学习", "refactor", "benchmark", "deploy");
+            if (ContainsAny(low, "画一个", "画个", "小垫片", "尽快", "快速", "简单") && !heavy)
+                return "quick_make";
+            if (ContainsAny(low, "修改", "修复", "实现", "开发", "编写", "重构", "升级", "编译", "构建", "测试", "压测", "实测", "推送", "部署", "安装", "装到", "创建", "生成", "画", "做起来", "开始", "继续", "体验", "fix", "implement", "build", "test", "deploy", "create"))
+                return heavy ? "code_build" : "quick_make";
             if (ContainsAny(low, "查看", "检查", "排查", "调研", "检索", "对比", "读取", "情况", "inspect", "audit", "check", "search"))
                 return "inspect_audit";
             return "qa_plan";
@@ -230,7 +233,8 @@ namespace AntigravityTaskEta
 
             bool hasMutationVerb = ContainsAny(low, "修改", "修复", "实现", "开发", "编写", "重构", "升级", "编译", "构建", "压测", "实测", "推送", "部署", "安装", "装到", "创建", "生成", "做起来", "implement", "fix", "build", "deploy");
             bool isConfirm = clean.Length <= 22 && !ContainsAny(low, "?", "？", "吗", "呢") && ContainsAny(low, "开始", "继续", "做起来", "执行", "开干", "搞起来", "go ahead", "proceed", "start");
-            bool isDoc = ContainsAny(low, "语法", "教案", "试卷", "题库", "练习", "专题", "小测", "单词", "pdf", "docx", "ppt", "简历", "翻译", "自我鉴定")
+            bool isDoc = (ContainsAny(low, "语法", "教案", "试卷", "题库", "练习", "专题", "小测", "单词", "pdf", "docx", "ppt", "简历", "翻译", "自我鉴定")
+                          || ContainsAny(low, "尽快", "快速", "简单", "小垫片", "画一个", "画个"))
                          && !ContainsAny(low, "编译", "构建", "压测", "插件", "c#", "csc");
             bool isPureQa = !hasMutationVerb && !isConfirm && !hasAtt
                             && (ContainsAny(low, "?", "？", "吗", "是什么", "是啥", "为什么", "咋样", "总结一下", "接下来我们要做什么", "还要进行") || clean.Length <= 28);
@@ -650,7 +654,7 @@ namespace AntigravityTaskEta
                 double tierMult = s.ModelName.ToLowerInvariant().Contains("high") ? 1.40 : 1.15;
 
                 // 1. Static Cold Prior (v0.1) at t=0s
-                double staticP = s.CausalPromptArchetype == "code_build" ? 148.0 : (s.CausalPromptArchetype == "inspect_audit" ? 78.0 : 56.0);
+                double staticP = s.CausalPromptArchetype == "code_build" ? 156.0 : (s.CausalPromptArchetype == "quick_make" ? 88.0 : (s.CausalPromptArchetype == "inspect_audit" ? 78.0 : 56.0));
                 staticPreds[i] = staticP;
 
                 // 2. Strictly Causal 1D Bucket EWMA (v0.3) at t=0s (uses only prompt-known archetype!)
@@ -680,7 +684,7 @@ namespace AntigravityTaskEta
                 else
                 {
                     string pKey = "turn_" + s.PostPlanArchetype + ":" + s.ModelName;
-                    double pDef = s.PostPlanArchetype == "code_build" ? 148.0 : (s.PostPlanArchetype == "inspect_audit" ? 78.0 : 56.0);
+                    double pDef = s.PostPlanArchetype == "code_build" ? 156.0 : (s.PostPlanArchetype == "quick_make" ? 88.0 : (s.PostPlanArchetype == "inspect_audit" ? 78.0 : 56.0));
                     postAnchor = simPostEwma.ContainsKey(pKey) ? simPostEwma[pKey] : pDef;
                 }
                 postPlanEwmaPreds[i] = postAnchor;
@@ -1205,7 +1209,10 @@ namespace AntigravityTaskEta
 
                     bool hasSteps = extractedPlanSteps != null && extractedPlanSteps.Count >= 2;
                     string causalArch = DetectCausalPromptArchetype(userReq);
-                    string postArch = (hasCodeTools || hasSteps) ? "code_build" : (totalToolCalls > 0 ? "inspect_audit" : "qa_plan");
+                    bool heavyP = ContainsAny(userReq.ToLowerInvariant(), "编译", "构建", "压测", "实测", "回测", "重构", "升级", "推送", "部署", "发布", "多轮", "全面");
+                    string postArch = hasSteps
+                        ? "code_build"
+                        : (hasCodeTools ? ((!heavyP && totalToolCalls <= 6) ? "quick_make" : "code_build") : (totalToolCalls > 0 ? "inspect_audit" : "qa_plan"));
 
                     // Finalize true remaining durations for up to 6 evenly spaced mid-mission checkpoints per mission
                     var keptCps = new List<MidCheckpointRecord>();

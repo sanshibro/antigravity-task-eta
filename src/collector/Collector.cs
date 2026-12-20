@@ -901,6 +901,8 @@ namespace AntigravityTaskEta
                     state["steps"] = doneStages;
                     state["autoStages"] = doneStages;
                 }
+                var prevLiveEta = GetDict(state, "eta");
+                int lastConvergedEst = prevLiveEta != null ? (int)GetLong(prevLiveEta, "totalPointSec", elapInt) : elapInt;
                 int initMinDone = (int)GetLong(state, "initialTotalMinSec", elapInt);
                 int initMaxDone = (int)GetLong(state, "initialTotalMaxSec", elapInt);
                 state["eta"] = new Dictionary<string, object>
@@ -911,6 +913,7 @@ namespace AntigravityTaskEta
                     { "etaMinSec", 0 },
                     { "etaMaxSec", 0 },
                     { "totalPointSec", elapInt },
+                    { "lastLiveTotalEstSec", lastConvergedEst },
                     { "totalMinSec", elapInt },
                     { "totalMaxSec", elapInt },
                     { "initialTotalMinSec", initMinDone > 0 ? initMinDone : elapInt },
@@ -1216,8 +1219,8 @@ namespace AntigravityTaskEta
                 : GetEwmaValue(ewma, "err_band:unstructured", hasLearnedTurnPrior ? 0.07 : 0.09);
             unstructBand = Math.Max(0.05, Math.Min(0.15, unstructBand));
 
-            // Allow baseline upgrade when runtime tools promote archetype (e.g. qa_plan -> inspect_audit -> code_build)
-            int archRank = archetype == "code_build" ? 2 : 1;
+            // Allow baseline upgrade when runtime tools promote archetype (qa_plan:1 -> quick_make:2 -> code_build:3)
+            int archRank = archetype == "code_build" ? 3 : (archetype == "quick_make" ? 2 : 1);
             int prevArchRank = (int)GetLong(state, "archetypeRank", 0L);
             if (explicitTargetSec > 0)
             {
@@ -1530,13 +1533,25 @@ namespace AntigravityTaskEta
                 if (s.Contains(im) && !hasImmediateExec) return "inspect_audit";
             }
 
-            string[] codeMarkers = { "修改", "修复", "实现", "编写", "重构", "升级", "编译", "部署", "推送", "fix", "implement", "refactor" };
+            bool hasHeavyPipeline = ContainsAnyPrompt(s, "编译", "构建", "压测", "实测", "回测", "重构", "升级", "推送", "部署", "发布", "多步", "全面", "监督学习", "refactor", "benchmark", "deploy");
+            bool hasQuickMake = ContainsAnyPrompt(s, "画一个", "画个", "小垫片", "零件", "尽快", "快速", "简单", "生成一份", "生成一个", "写个", "脚本");
+            if (hasQuickMake && !hasHeavyPipeline)
+                return "quick_make";
+
+            string[] codeMarkers = { "修改", "修复", "实现", "编写", "重构", "升级", "编译", "部署", "推送", "画", "生成", "fix", "implement", "refactor" };
             foreach (string cm in codeMarkers)
             {
-                if (s.Contains(cm)) return "code_build";
+                if (s.Contains(cm)) return hasHeavyPipeline ? "code_build" : "quick_make";
             }
 
             return "qa_plan";
+        }
+
+        private static bool ContainsAnyPrompt(string text, params string[] kws)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            for (int i = 0; i < kws.Length; i++) if (text.Contains(kws[i])) return true;
+            return false;
         }
 
         private static string DetectActualArchetype(Dictionary<string, object> state)
@@ -1559,7 +1574,18 @@ namespace AntigravityTaskEta
                     }
                 }
             }
-            if (hasMutateOrCmd || HasExplicitSteps(state)) return "code_build";
+            if (HasExplicitSteps(state)) return "code_build";
+            if (hasMutateOrCmd)
+            {
+                string promptLow = GetStr(state, "lastUserInput", "").ToLowerInvariant();
+                bool heavyPrompt = ContainsAnyPrompt(promptLow, "编译", "构建", "压测", "实测", "回测", "重构", "升级", "推送", "部署", "发布", "多轮", "全面");
+                // Keep focused single-part / single-file creations (<= 6 tool calls, 0 errors, no heavy build/release request) in quick_make (~88s) instead of 214s deep software engineering!
+                if (!heavyPrompt && toolCalls <= 6L && GetLong(state, "consecutiveErrors", 0L) == 0L)
+                {
+                    return "quick_make";
+                }
+                return "code_build";
+            }
             return "inspect_audit";
         }
 
@@ -1585,7 +1611,8 @@ namespace AntigravityTaskEta
 
             if (archetype == "qa_plan") return Math.Max(14.0, Math.Round(56.0 * mult));
             if (archetype == "inspect_audit") return Math.Max(22.0, Math.Round(78.0 * mult));
-            return Math.Max(45.0, Math.Round(148.0 * mult));
+            if (archetype == "quick_make") return Math.Max(28.0, Math.Round(88.0 * mult));
+            return Math.Max(45.0, Math.Round(156.0 * mult));
         }
 
         private static ArrayList BuildAutoMissionStages(Dictionary<string, object> state, string inferredPhase, double expectedTurnSec, string missionStatus)

@@ -505,12 +505,12 @@
 
     <div class="kpi-grid">
       <div class="kpi-box">
-        <div class="kpi-label">整场预计总耗时</div>
+        <div id="totalEstLabel" class="kpi-label">整场预计总耗时</div>
         <div id="totalEstVal" class="kpi-value accent-total">计算中…</div>
         <div id="baselineSub" class="kpi-sub">初始基线: 待锁定</div>
       </div>
       <div class="kpi-box">
-        <div class="kpi-label">整场累计已耗时</div>
+        <div id="elapsedLabel" class="kpi-label">整场累计已耗时</div>
         <div id="elapsedVal" class="kpi-value">0s</div>
         <div id="elapsedSub" class="kpi-sub">前台 0s · 后台 0s</div>
       </div>
@@ -763,6 +763,7 @@
         explicit_target: "目标锚定",
         qa_plan: "思考规划",
         inspect_audit: "检索分析",
+        quick_make: "快速生成",
         code_build: "构建执行",
         unstructured: "动态轨迹"
       };
@@ -835,12 +836,25 @@
       const initPoint = Math.round((initMin + initMax) / 2);
       const expTarget = Number(eta.explicitTargetSec || data.explicitTargetSec || 0);
 
-      document.getElementById("totalEstVal").textContent = status === "completed"
-        ? formatSec(elapsedSec)
-        : ("约 " + formatSec(totPoint) + " (" + formatSec(totMin) + "–" + formatSec(totMax) + ")");
-      document.getElementById("baselineSub").textContent = expTarget > 0
-        ? ("目标锚定 " + formatSec(expTarget) + " · 初始约 " + formatSec(initPoint))
-        : ("初始基线: 约 " + formatSec(initPoint) + " (" + formatSec(initMin) + "–" + formatSec(initMax) + ")");
+      const totalEstLabelEl = document.getElementById("totalEstLabel");
+      const elapsedLabelEl = document.getElementById("elapsedLabel");
+      if (status === "completed") {
+        if (totalEstLabelEl) totalEstLabelEl.textContent = "本场预测对照 (预计 vs 实测)";
+        if (elapsedLabelEl) elapsedLabelEl.textContent = "整场最终实际耗时";
+        const lastEst = Number(eta.lastLiveTotalEstSec || initPoint || elapsedSec);
+        const ratioAcc = (initPoint > 0 && elapsedSec > 0)
+          ? Math.round((Math.min(initPoint, elapsedSec) / Math.max(initPoint, elapsedSec)) * 100)
+          : 100;
+        document.getElementById("totalEstVal").textContent = "初始约 " + formatSec(initPoint) + " (" + ratioAcc + "% 准)";
+        document.getElementById("baselineSub").textContent = "收尾前预计 ~" + formatSec(lastEst) + " · 区间 " + formatSec(initMin) + "–" + formatSec(initMax);
+      } else {
+        if (totalEstLabelEl) totalEstLabelEl.textContent = "整场预计总耗时";
+        if (elapsedLabelEl) elapsedLabelEl.textContent = "整场累计已耗时";
+        document.getElementById("totalEstVal").textContent = "约 " + formatSec(totPoint) + " (" + formatSec(totMin) + "–" + formatSec(totMax) + ")";
+        document.getElementById("baselineSub").textContent = expTarget > 0
+          ? ("目标锚定 " + formatSec(expTarget) + " · 初始约 " + formatSec(initPoint))
+          : ("初始基线: 约 " + formatSec(initPoint) + " (" + formatSec(initMin) + "–" + formatSec(initMax) + ")");
+      }
 
       document.getElementById("elapsedVal").textContent = formatSec(elapsedSec);
       document.getElementById("elapsedSub").textContent = bgSec > 0
