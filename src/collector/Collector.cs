@@ -451,7 +451,8 @@ namespace AntigravityTaskEta
             state["autoStages"] = new ArrayList();
             state["recentTools"] = new ArrayList();
             state["inFlightTools"] = new Dictionary<string, object>();
-            state["pluginBreakdownMs"] = new Dictionary<string, object>();
+            // Seed non-zero initial LLM sample so even older open UI tabs immediately overwrite previous task's telemetry bar!
+            state["pluginBreakdownMs"] = new Dictionary<string, object> { { "LLM Thinking", 250L } };
             state["externalProgress"] = new Dictionary<string, object>();
             state["explicitTargetSec"] = 0L;
             state["explicitTargetSource"] = "";
@@ -462,14 +463,27 @@ namespace AntigravityTaskEta
             state["lastUserInput"] = newUserInput ?? "";
         }
 
-        private static bool HasUnfinishedSteps(Dictionary<string, object> state)
+        private static bool HasExplicitSteps(Dictionary<string, object> state)
         {
             var steps = state.ContainsKey("steps") ? state["steps"] as ArrayList : null;
             if (steps == null || steps.Count == 0) return false;
             foreach (object item in steps)
             {
                 var s = item as Dictionary<string, object>;
-                if (s == null) continue;
+                if (s != null && !GetBool(s, "isAutoStage", false)) return true;
+            }
+            return false;
+        }
+
+        private static bool HasUnfinishedSteps(Dictionary<string, object> state)
+        {
+            if (!HasExplicitSteps(state)) return false;
+            var steps = state.ContainsKey("steps") ? state["steps"] as ArrayList : null;
+            if (steps == null || steps.Count == 0) return false;
+            foreach (object item in steps)
+            {
+                var s = item as Dictionary<string, object>;
+                if (s == null || GetBool(s, "isAutoStage", false)) continue;
                 string st = GetStr(s, "status", "pending");
                 if (st != "done" && st != "skipped") return true;
             }
@@ -606,6 +620,7 @@ namespace AntigravityTaskEta
 
             var prevSteps = state.ContainsKey("steps") ? state["steps"] as ArrayList : null;
             var prevMap = new Dictionary<string, Dictionary<string, object>>();
+            long inheritedInitialLlmMs = 0L;
             if (prevSteps != null)
             {
                 foreach (object item in prevSteps)
@@ -613,6 +628,11 @@ namespace AntigravityTaskEta
                     var d = item as Dictionary<string, object>;
                     if (d != null)
                     {
+                        if (GetBool(d, "isAutoStage", false))
+                        {
+                            inheritedInitialLlmMs += GetLong(d, "llmMs", 0L);
+                            continue;
+                        }
                         string t = GetStr(d, "title", "");
                         if (!string.IsNullOrEmpty(t) && !prevMap.ContainsKey(t))
                             prevMap[t] = d;
@@ -621,6 +641,7 @@ namespace AntigravityTaskEta
             }
 
             var normalized = new ArrayList();
+            bool assignedInheritedLlm = false;
             foreach (object item in rawSteps)
             {
                 var d = item as Dictionary<string, object>;
@@ -646,6 +667,12 @@ namespace AntigravityTaskEta
                     toolCalls = GetLong(old, "toolCalls", 0L);
                     string oldSub = GetStr(old, "currentSubPhase", "");
                     if (!string.IsNullOrEmpty(oldSub) && status == "in_progress") subPhase = oldSub;
+                }
+
+                if (!assignedInheritedLlm && inheritedInitialLlmMs > 0L && (status == "in_progress" || status == "done"))
+                {
+                    llmMs += inheritedInitialLlmMs;
+                    assignedInheritedLlm = true;
                 }
 
                 if (status == "in_progress" && startedAt == 0L)
@@ -680,7 +707,8 @@ namespace AntigravityTaskEta
                     { "pluginMs", pluginMs },
                     { "errorCount", errCnt },
                     { "toolCalls", toolCalls },
-                    { "currentSubPhase", subPhase }
+                    { "currentSubPhase", subPhase },
+                    { "isAutoStage", false }
                 });
             }
             state["steps"] = normalized;
@@ -724,10 +752,11 @@ namespace AntigravityTaskEta
 
             if (status == "completed")
             {
-                var stepsDoneCheck = state.ContainsKey("steps") ? state["steps"] as ArrayList : null;
-                if (stepsDoneCheck == null || stepsDoneCheck.Count == 0)
+                if (!HasExplicitSteps(state))
                 {
-                    state["autoStages"] = BuildAutoMissionStages(state, "已完成", Math.Max(10.0, elapsedSec), "completed");
+                    var doneStages = BuildAutoMissionStages(state, "已完成", Math.Max(10.0, elapsedSec), "completed");
+                    state["steps"] = doneStages;
+                    state["autoStages"] = doneStages;
                 }
                 int initMinDone = (int)GetLong(state, "initialTotalMinSec", elapInt);
                 int initMaxDone = (int)GetLong(state, "initialTotalMaxSec", elapInt);
@@ -754,7 +783,7 @@ namespace AntigravityTaskEta
             }
 
             var steps = state.ContainsKey("steps") ? state["steps"] as ArrayList : null;
-            if (steps != null && steps.Count > 0)
+            if (steps != null && steps.Count > 0 && HasExplicitSteps(state))
             {
                 string activeModel = GetStr(state, "modelName", "auto");
                 double modelMult = GetModelTierMultiplier(activeModel, ewma);
@@ -1007,8 +1036,11 @@ namespace AntigravityTaskEta
             int fbTotalMin = elapInt + fbMin;
             int fbTotalMax = elapInt + fbMax;
 
-            // Auto-synthesize whole-mission pipeline stages when update_steps was not explicitly called
-            state["autoStages"] = BuildAutoMissionStages(state, inferredPhase, baseTurnSec, status);
+            // Write auto-synthesized whole-mission pipeline stages into BOTH steps and autoStages
+            // so already-open UI tabs (even from earlier versions) auto-refresh and clear old steps immediately!
+            var liveAutoStages = BuildAutoMissionStages(state, inferredPhase, baseTurnSec, status);
+            state["steps"] = liveAutoStages;
+            state["autoStages"] = liveAutoStages;
 
             state["eta"] = new Dictionary<string, object>
             {
@@ -1265,11 +1297,12 @@ namespace AntigravityTaskEta
         private static Dictionary<string, object> MakeAutoStage(string title, string catLabel, string status, long llmMs, long coreMs, long cmdMs, long pluginMs, int expectedSec)
         {
             long sumMs = llmMs + coreMs + cmdMs + pluginMs;
-            string sub = status == "done" ? "已完成" : (status == "skipped" ? "无需执行" : (status == "in_progress" ? "当前执行阶段" : "待执行"));
+            string sub = status == "done" ? "已完成" : (status == "skipped" ? "无需执行" : (status == "in_progress" ? "当前任务阶段执行中" : "待执行"));
             return new Dictionary<string, object>
             {
                 { "title", title },
                 { "status", status },
+                { "category", "default" },
                 { "categoryLabel", catLabel },
                 { "durationMs", status == "done" ? sumMs : 0L },
                 { "expectedSec", expectedSec },
@@ -1278,7 +1311,8 @@ namespace AntigravityTaskEta
                 { "cmdMs", cmdMs },
                 { "pluginMs", pluginMs },
                 { "errorCount", 0L },
-                { "currentSubPhase", sub }
+                { "currentSubPhase", sub },
+                { "isAutoStage", true }
             };
         }
 

@@ -239,7 +239,8 @@ namespace AntigravityTaskEta
                                         {
                                             "properties", new Dictionary<string, object>
                                             {
-                                                { "conversationId", new Dictionary<string, object> { { "type", "string" } } }
+                                                { "conversationId", new Dictionary<string, object> { { "type", "string" } } },
+                                                { "clientUiVersion", new Dictionary<string, object> { { "type", "string" } } }
                                             }
                                         }
                                     }
@@ -284,7 +285,20 @@ namespace AntigravityTaskEta
                 if (toolName == "open_task_eta" || toolName == "eta_get_live_state")
                 {
                     string convId = toolArgs != null && toolArgs.ContainsKey("conversationId") ? Convert.ToString(toolArgs["conversationId"]) : "";
+                    string clientUiVer = toolArgs != null && toolArgs.ContainsKey("clientUiVersion") ? Convert.ToString(toolArgs["clientUiVersion"]) : "";
                     var state = LoadLatestOrSpecificState(dataDir, convId, serializer);
+
+                    // Attach live UI file version & optional hot-reload HTML bundle so open tabs self-upgrade automatically!
+                    string htmlPath = Path.Combine(pluginRoot, "src", "ui", "app.html");
+                    if (File.Exists(htmlPath))
+                    {
+                        string diskUiVer = File.GetLastWriteTimeUtc(htmlPath).Ticks.ToString();
+                        state["_uiVersion"] = diskUiVer;
+                        if (!string.IsNullOrEmpty(clientUiVer) && clientUiVer != diskUiVer)
+                        {
+                            state["_hotReloadHtml"] = File.ReadAllText(htmlPath, Encoding.UTF8);
+                        }
+                    }
                     var eta = state.ContainsKey("eta") ? state["eta"] as Dictionary<string, object> : null;
                     int pct = eta != null && eta.ContainsKey("progressPercent") ? Convert.ToInt32(eta["progressPercent"]) : 0;
                     string bar = eta != null && eta.ContainsKey("progressBar") ? Convert.ToString(eta["progressBar"]) : "░░░░░░░░░░░░░░░░";

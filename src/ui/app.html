@@ -454,8 +454,8 @@
 
       const explicitSteps = Array.isArray(data.steps) ? data.steps : [];
       const autoStages = Array.isArray(data.autoStages) ? data.autoStages : [];
-      const usingExplicit = explicitSteps.length > 0;
-      const stagesToRender = usingExplicit ? explicitSteps : autoStages;
+      const stagesToRender = explicitSteps.length > 0 ? explicitSteps : autoStages;
+      const usingExplicit = stagesToRender.length > 0 && !stagesToRender[0].isAutoStage;
 
       const doneSteps = stagesToRender.filter(s => s.status === "done" || s.status === "skipped").length;
       document.getElementById("stepCountSub").textContent = usingExplicit
@@ -566,23 +566,40 @@
       }
     });
 
+    let mountedUiVersion = "";
+
+    async function pollLiveState() {
+      try {
+        const args = mountedUiVersion ? { clientUiVersion: mountedUiVersion } : {};
+        const res = await sendRpc("tools/call", { name: "eta_get_live_state", arguments: args });
+        if (res && res.structuredContent) {
+          const sc = res.structuredContent;
+          if (!mountedUiVersion && sc._uiVersion) {
+            mountedUiVersion = String(sc._uiVersion);
+          } else if (sc._hotReloadHtml && sc._uiVersion && String(sc._uiVersion) !== mountedUiVersion) {
+            document.open();
+            document.write(sc._hotReloadHtml);
+            document.close();
+            return;
+          }
+          renderState(sc);
+        }
+      } catch (_) {}
+    }
+
     async function boot() {
       try {
         const initRes = await sendRpc("ui/initialize", {
           protocolVersion: "2025-03-26",
-          appInfo: { name: "Antigravity Task ETA", version: "0.2.0" },
+          appInfo: { name: "Antigravity Task ETA", version: "0.2.3" },
           appCapabilities: {}
         });
         applyHostStyles(initRes && initRes.hostContext);
         sendNotification("ui/notifications/initialized", {});
       } catch (_) {}
 
-      setInterval(async () => {
-        try {
-          const res = await sendRpc("tools/call", { name: "eta_get_live_state", arguments: {} });
-          if (res && res.structuredContent) renderState(res.structuredContent);
-        } catch (_) {}
-      }, 2000);
+      await pollLiveState();
+      setInterval(pollLiveState, 1000);
     }
 
     boot();
