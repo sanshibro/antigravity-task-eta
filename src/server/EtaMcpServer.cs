@@ -372,7 +372,7 @@ namespace AntigravityTaskEta
 
         private static bool IsActiveStatus(string status)
         {
-            return status == "running" || status == "retrying" || status == "background_running";
+            return status == "running" || status == "retrying" || status == "background_running" || status == "waiting_user";
         }
 
         private static string BuildTaskDisplayTitle(Dictionary<string, object> st, string cid)
@@ -959,7 +959,12 @@ namespace AntigravityTaskEta
                 int filled = Math.Max(0, Math.Min(16, (int)Math.Round((livePct / 100.0) * 16)));
                 string liveBar = new string('\u2588', filled) + new string('\u2591', 16 - filled);
 
-                if (longStreamOverrun)
+                if (status == "retrying")
+                {
+                    eta["confidence"] = "low";
+                    eta["confidenceReason"] = "重试动态修正";
+                }
+                else if (longStreamOverrun)
                 {
                     eta["confidence"] = (deltaElapsedSec > 48 || liveElapsedSec > (int)(savedTotalPoint * 1.28)) ? "low" : "medium";
                     eta["confidenceReason"] = deltaElapsedSec > 42 ? "长思考生成中" : "超时动态重估";

@@ -320,6 +320,13 @@ namespace AntigravityTaskEta
                     }
                 }
 
+                if (toolName == "ask_question")
+                {
+                    // Pause active timer while blocked waiting for human user selection!
+                    state["status"] = "waiting_user";
+                    state["currentActivity"] = "等待用户确认选项 (计时已暂停)";
+                }
+
                 if (toolName == "update_steps")
                 {
                     IngestUpdateSteps(state, toolArgs, ewma, nowMs);
@@ -349,6 +356,8 @@ namespace AntigravityTaskEta
                 }
 
                 long durMs = ClampToolOrLlmDuration(nowMs - startMs);
+                // Exclude human response think-time during ask_question from agent tool duration!
+                if (toolName == "ask_question") durMs = Math.Min(durMs, 1000L);
                 bool hasErr = !string.IsNullOrEmpty(errStr);
 
                 // Async standing timers ("schedule") fire PostToolUse when the multi-turn cron expires;
@@ -408,6 +417,13 @@ namespace AntigravityTaskEta
                             state["lastUserInput"] = focusStr;
                         }
                     }
+                }
+
+                if (toolName == "ask_question")
+                {
+                    // Pause active timer while blocked waiting for human user selection!
+                    state["status"] = "waiting_user";
+                    state["currentActivity"] = "等待用户确认选项 (计时已暂停)";
                 }
 
                 if (toolName == "update_steps")
@@ -475,7 +491,12 @@ namespace AntigravityTaskEta
                     if (GetLong(state, "explicitTargetSec", 0L) == 0L)
                     {
                         string doneArchetype = DetectEffectiveArchetype(state);
-                        UpdateEwmaAnchored(ewma, "turn_" + doneArchetype + ":" + modelName, (double)rawActiveSec, GetArchetypeDefaultSec(doneArchetype, modelName));
+                        // Only update unstructured turn_<archetype> EWMA when the mission did NOT use explicit update_steps
+                        // (preventing 15-minute multi-step orchestrations from inflating unstructured code_build from ~180s to 371s!)
+                        if (!hadExplicitSteps)
+                        {
+                            UpdateEwmaAnchored(ewma, "turn_" + doneArchetype + ":" + modelName, (double)rawActiveSec, GetArchetypeDefaultSec(doneArchetype, modelName));
+                        }
 
                         if (rawActiveSec >= 4L && rawActiveSec <= 2400L)
                         {
@@ -914,8 +935,12 @@ namespace AntigravityTaskEta
             long invSoFar = GetLong(state, "invocationCount", 0L);
             long toolsSoFar = GetLong(state, "toolCallCount", 0L);
             long heavySoFar = GetLong(state, "heavyCallsCount", 0L);
+            long consecutiveErrors = GetLong(state, "consecutiveErrors", 0L);
             bool editedUnverified = GetLong(state, "editsCount", 0L) > 0L && GetLong(state, "cmdsAfterEditCount", 0L) == 0L;
-            bool verifiedWrapup = GetLong(state, "editsCount", 0L) > 0L && GetLong(state, "cmdsAfterEditCount", 0L) > 0L;
+            bool verifiedWrapup = consecutiveErrors == 0L
+                                  && GetLong(state, "editsCount", 0L) > 0L
+                                  && GetLong(state, "cmdsAfterEditCount", 0L) > 0L
+                                  && GetStr(state, "taskArchetype", "") != "remote_sys_ops";
 
             // For target-anchored / scheduled missions, compare wall-clock mission elapsed against wall-clock target!
             long effectiveElapsedMs = activeElapsedMs;
@@ -932,7 +957,6 @@ namespace AntigravityTaskEta
 
             double elapsedSec = effectiveElapsedMs / 1000.0;
             int elapInt = (int)Math.Round(elapsedSec);
-            long consecutiveErrors = GetLong(state, "consecutiveErrors", 0L);
 
             if (status == "completed")
             {
@@ -1007,10 +1031,14 @@ namespace AntigravityTaskEta
                 if (mlStepsSamples >= 5 && rawEwmaPriorSum > 5.0)
                 {
                     double targetBlendedSum = 0.68 * mlStepsPredSec + 0.32 * rawEwmaPriorSum;
-                    mlStepScale = Math.Max(0.45, Math.Min(maxUpScale, targetBlendedSum / rawEwmaPriorSum));
+                    // For heavy binary PDF/attachment/device pipelines in a fresh session (priorSessionSteps == 0), prevent cold-session depth from discounting step priors below 0.92x
+                    double minDownScale = stepsX[13] > 0.5 ? 0.95 : 0.45;
+                    mlStepScale = Math.Max(minDownScale, Math.Min(maxUpScale, targetBlendedSum / rawEwmaPriorSum));
                 }
                 ArrayList mlStepFactors = SupervisedEtaEngine.ExplainTopFactors(mlModel, stepsX, true);
 
+                double inProgOverrunActual = 0.0;
+                double inProgOverrunExpected = 0.0;
                 foreach (object item in steps)
                 {
                     var s = item as Dictionary<string, object>;
@@ -1029,15 +1057,29 @@ namespace AntigravityTaskEta
                             completedExpectedSec += priorMean;
                         }
                     }
+                    else if (st == "in_progress")
+                    {
+                        long trkMs = GetLong(s, "llmMs", 0L) + GetLong(s, "coreToolMs", 0L) + GetLong(s, "cmdMs", 0L) + GetLong(s, "pluginMs", 0L);
+                        long sStart = GetLong(s, "startedAtMs", nowMs);
+                        double wSec = Math.Min(elapsedSec, Math.Max(0.0, (nowMs - sStart) / 1000.0));
+                        double curStepSec = Math.Max(trkMs / 1000.0, wSec);
+                        if (curStepSec > priorMean * 1.15)
+                        {
+                            inProgOverrunActual += curStepSec;
+                            inProgOverrunExpected += priorMean;
+                        }
+                    }
                 }
 
                 double velocity = 1.0;
-                if (completedExpectedSec > 5.0 && completedActualSec > 1.0)
+                double effActual = completedActualSec + inProgOverrunActual;
+                double effExpected = completedExpectedSec + inProgOverrunExpected;
+                if (effExpected > 5.0 && effActual > 1.0)
                 {
-                    // Dampened session velocity so 1 slow step doesn't over-amplify remaining quick steps
-                    double rawRatio = completedActualSec / completedExpectedSec;
-                    double dampedRatio = 0.55 * rawRatio + 0.45 * 1.0;
-                    velocity = Math.Max(0.6, Math.Min(1.85, dampedRatio));
+                    // Live session velocity including active step overruns (scales up to 3.6x on deep PDF/network steps)
+                    double rawRatio = effActual / effExpected;
+                    double dampedRatio = 0.68 * rawRatio + 0.32 * 1.0;
+                    velocity = Math.Max(0.55, Math.Min(3.60, dampedRatio));
                 }
 
                 double remMeanSec = 0.0;
@@ -1134,7 +1176,9 @@ namespace AntigravityTaskEta
                 }
 
                 // Split Conformal + Bayesian Epistemic Interval Band
-                string confidence = (explicitTargetSec > 0 || (doneCount >= 2 && consecutiveErrors == 0) || mlStepsSamples >= 15) ? "high" : "medium";
+                string confidence = consecutiveErrors > 0
+                    ? "low"
+                    : ((explicitTargetSec > 0 || (doneCount >= 2 && velocity <= 1.8)) ? "high" : "medium");
                 double adaptiveBand = mlStepsSamples >= 5
                     ? SupervisedEtaEngine.GetConformalHalfBandRatio(mlModel, epStdSteps, true)
                     : GetEwmaValue(ewma, "err_band:steps", confidence == "high" ? 0.06 : 0.085);
@@ -1237,79 +1281,110 @@ namespace AntigravityTaskEta
             string ewmaTurnKey = "turn_" + archetype + ":" + modelName;
             double defaultArchSec = GetArchetypeDefaultSec(archetype, modelName);
             double ewmaTurnSec = GetEwmaValue(ewma, ewmaTurnKey, defaultArchSec);
+            // Guard unstructured turn bucket against historical multi-step mega-turn pollution
+            ewmaTurnSec = Math.Max(defaultArchSec * 0.68, Math.Min(defaultArchSec * 1.28, ewmaTurnSec));
+            if (archetype == "short_qa" && (modelName ?? "").ToLowerInvariant().Contains("high"))
+            {
+                ewmaTurnSec = Math.Max(48.0, ewmaTurnSec);
+            }
 
             double[] promptX = SupervisedEtaEngine.ExtractPromptFeatures(ewmaTurnSec, missionPrompt, false, priorSessionSteps, prevMissionSec, modelName);
             double epStdPrompt;
             double mlPromptPredSec = SupervisedEtaEngine.PredictPromptSec(mlModel, promptX, out epStdPrompt);
-            // For freshly introduced specialized archetypes (short_qa / generative_visual), anchor closer to domain prior until online RLS adapts
-            double mlWeight = (archetype == "generative_visual" || archetype == "short_qa") ? 0.45 : 0.80;
+            double mlWeight = (archetype == "generative_visual" || archetype == "remote_sys_ops" || archetype == "short_qa") ? 0.38 : 0.75;
             double baseTurnSec = mlPromptSamples >= 5
                 ? (mlWeight * mlPromptPredSec + (1.0 - mlWeight) * ewmaTurnSec)
                 : ewmaTurnSec;
-            if (archetype == "generative_visual")
+            if (archetype == "generative_visual" || archetype == "remote_sys_ops")
             {
                 baseTurnSec = Math.Max(defaultArchSec * 0.88, baseTurnSec);
             }
             else if (archetype == "short_qa")
             {
-                baseTurnSec = Math.Min(32.0, baseTurnSec);
+                baseTurnSec = Math.Max(defaultArchSec * 0.85, Math.Min(defaultArchSec * 1.25, baseTurnSec));
             }
             ArrayList mlPromptFactors = SupervisedEtaEngine.ExplainTopFactors(mlModel, promptX, false);
             string inferredPhase = InferTrajectoryPhase(state);
 
             double expectedTurnSec = explicitTargetSec > 0 ? (double)explicitTargetSec : baseTurnSec;
 
-            // Heavy-tail Pareto / Softplus conditional remaining time (prevents "forever 9s left" on long code/SVG generation)
+            // Live invocation burn-rate blending: once >=3 invocations have run, anchor expected total to observed per-invocation pace
+            if (explicitTargetSec == 0 && invSoFar >= 3L && elapsedSec >= 40.0)
+            {
+                double secPerInv = elapsedSec / (double)invSoFar;
+                double estRemInvs = archetype == "remote_sys_ops"
+                    ? Math.Max(2.2, 10.5 - invSoFar * 0.75)
+                    : Math.Max(1.4, 6.5 - invSoFar * 0.65);
+                double paceTotalSec = elapsedSec + Math.Min(240.0, secPerInv * estRemInvs);
+                expectedTurnSec = 0.50 * expectedTurnSec + 0.50 * paceTotalSec;
+            }
+
+            // Heavy-tail Pareto / Softplus conditional remaining time + capped retry penalty (eliminates +175s yo-yo jumps on grep/SSH non-zero exit codes!)
             double diff = expectedTurnSec - elapsedSec;
-            double tau = explicitTargetSec > 0 ? Math.Max(6.0, expectedTurnSec * 0.035) : Math.Max(1.8, expectedTurnSec * 0.085);
+            double tau = explicitTargetSec > 0 ? Math.Max(6.0, expectedTurnSec * 0.035) : Math.Max(2.0, expectedTurnSec * 0.085);
             double softRem = 0.5 * (diff + Math.Sqrt(diff * diff + 4.0 * tau * tau));
-            double overrunSlope = explicitTargetSec > 0 ? 0.12 : 0.52;
+            double overrunSlope = explicitTargetSec > 0 ? 0.12 : 0.48;
             double overrunTail = elapsedSec > expectedTurnSec * 0.85
                 ? Math.Max(0.0, elapsedSec - expectedTurnSec * 0.85) * overrunSlope
                 : 0.0;
-            double errAddUnstruct = consecutiveErrors > 0 ? Math.Max(5.0, Math.Min(25.0, expectedTurnSec * 0.28)) * consecutiveErrors : 0.0;
+            long cappedErrs = Math.Min(2L, consecutiveErrors);
+            double errAddUnstruct = cappedErrs > 0 ? Math.Max(6.0, Math.Min(16.0, expectedTurnSec * 0.10)) * cappedErrs : 0.0;
             double remSurvivalMean = Math.Max(2.0, softRem + overrunTail + errAddUnstruct);
             bool awaitingFirstDeliverable = explicitTargetSec == 0 && creationIntent && GetLong(state, "editsCount", 0L) == 0L && heavySoFar == 0L;
             if (explicitTargetSec == 0 && mlDynSamples >= 20 && invSoFar >= 2 && elapsedSec >= 5.0 && elapsedSec <= expectedTurnSec * 1.10
-                && !(archetype == "generative_visual" && awaitingFirstDeliverable))
+                && !(archetype == "generative_visual" && awaitingFirstDeliverable)
+                && archetype != "remote_sys_ops")
             {
+                // Pass 0 for error count into Model C because errAddUnstruct already accounts for retry overhead (no double-counting!)
                 double[] zDyn = SupervisedEtaEngine.ExtractDynamicRemainingFeatures(
                     remSurvivalMean, elapsedSec, expectedTurnSec, invSoFar, toolsSoFar,
-                    heavySoFar, editedUnverified, verifiedWrapup, false, 0.0, consecutiveErrors);
+                    heavySoFar, editedUnverified, verifiedWrapup, false, 0.0, 0L);
                 double mlDynRem = SupervisedEtaEngine.PredictDynamicRemainingSec(mlModel, zDyn);
-                remSurvivalMean = 0.65 * mlDynRem + 0.35 * remSurvivalMean;
+                remSurvivalMean = 0.55 * mlDynRem + 0.45 * remSurvivalMean;
             }
-            // If mission has creation/coding intent and has NOT written any deliverable or run any domain command yet, reserve post-generation write+verify tail!
             if (awaitingFirstDeliverable)
             {
                 remSurvivalMean = Math.Max(remSurvivalMean, 22.0);
             }
             else if (explicitTargetSec == 0 && archetype == "generative_visual" && GetLong(state, "editsCount", 0L) >= 1L)
             {
-                // Posterior variance collapse: once the self-contained HTML/SVG artifact is written to disk, only brief verification/embed output (~15-26s) remains!
                 double postArtifactRem = consecutiveErrors > 0 ? 36.0 : (GetLong(state, "editsCount", 0L) >= 2L ? 14.0 : 22.0);
                 remSurvivalMean = Math.Min(remSurvivalMean, postArtifactRem);
+            }
+
+            // EMA smooth total estimate across adjacent turns within the same archetype so single command retries never swing TotalEst by +-100s
+            var prevEtaUnstruct = GetDict(state, "eta");
+            int archRank = GetArchetypeRank(archetype);
+            int prevArchRank = (int)GetLong(state, "archetypeRank", -1L);
+            if (explicitTargetSec == 0 && prevEtaUnstruct != null && archRank == prevArchRank && GetLong(prevEtaUnstruct, "totalSteps", 0L) == 0L)
+            {
+                double prevTotSec = (double)GetLong(prevEtaUnstruct, "totalPointSec", 0L);
+                double rawTotSec = elapsedSec + remSurvivalMean;
+                if (prevTotSec > 20.0 && !(archetype == "generative_visual" && GetLong(state, "editsCount", 0L) >= 1L))
+                {
+                    double smoothedTot = 0.58 * prevTotSec + 0.42 * rawTotSec;
+                    remSurvivalMean = Math.Max(4.0, smoothedTot - elapsedSec);
+                }
             }
 
             bool hasLearnedTurnPrior = (ewma != null && ewma.ContainsKey(ewmaTurnKey)) || mlPromptSamples >= 5;
             double unstructBand = mlPromptSamples >= 5
                 ? SupervisedEtaEngine.GetConformalHalfBandRatio(mlModel, epStdPrompt, false)
-                : GetEwmaValue(ewma, "err_band:unstructured", hasLearnedTurnPrior ? 0.09 : 0.12);
-            unstructBand = Math.Max(0.07, Math.Min(0.22, unstructBand));
+                : GetEwmaValue(ewma, "err_band:unstructured", hasLearnedTurnPrior ? 0.14 : 0.18);
+            // Honest wider prediction interval for open-ended unstructured tasks (±15%-24% instead of fake ±9s!)
+            double minBand = (archetype == "remote_sys_ops" || archetype == "code_build") ? 0.17 : 0.12;
+            unstructBand = Math.Max(minBand, Math.Min(0.26, unstructBand));
 
-            // Allow baseline upgrade when runtime tools or SKILL.md sniffer promote archetype upward
-            int archRank = GetArchetypeRank(archetype);
-            int prevArchRank = (int)GetLong(state, "archetypeRank", -1L);
             if (explicitTargetSec > 0)
             {
                 UpdateBaselineIfHigherRank(state, (int)Math.Round(explicitTargetSec * 0.96), (int)Math.Round(explicitTargetSec * 1.05), 3, "explicit_target");
             }
             else if ((archRank > prevArchRank && invSoFar <= 2 && elapsedSec <= 45.0) || GetLong(state, "initialTotalMinSec", 0L) <= 0L)
             {
-                int initHalfLow = (int)Math.Min(55.0, Math.Max(4.0, Math.Round(baseTurnSec * unstructBand * 0.85)));
-                int initHalfHigh = (int)Math.Min(70.0, Math.Max(5.0, Math.Round(baseTurnSec * unstructBand * 1.05)));
-                int basePoint = (int)Math.Max(12, Math.Round(baseTurnSec));
-                state["initialTotalMinSec"] = Math.Max(8, basePoint - initHalfLow);
+                int initHalfLow = (int)Math.Min(75.0, Math.Max(5.0, Math.Round(baseTurnSec * unstructBand * 0.90)));
+                int initHalfHigh = (int)Math.Min(95.0, Math.Max(7.0, Math.Round(baseTurnSec * unstructBand * 1.15)));
+                int basePoint = (int)Math.Max(15, Math.Round(baseTurnSec));
+                state["initialTotalMinSec"] = Math.Max(10, basePoint - initHalfLow);
                 state["initialTotalMaxSec"] = basePoint + initHalfHigh;
                 state["baselineRank"] = 1;
                 state["archetypeRank"] = archRank;
@@ -1323,20 +1398,20 @@ namespace AntigravityTaskEta
             int fallbackPct = (int)Math.Round((elapsedSec / Math.Max(1.0, elapsedSec + remSurvivalMean)) * 100.0);
             if (awaitingFirstDeliverable && fallbackPct > 56)
             {
-                // Asymptotic soft cap at 68% before first deliverable (write_file / edit_file / domain tool) is executed!
                 fallbackPct = Math.Min(68, 56 + (int)Math.Round(12.0 * (1.0 - Math.Exp(-(fallbackPct - 56) / 22.0))));
             }
             fallbackPct = Math.Max(2, Math.Min(95, fallbackPct));
             int prevFbPct = archRank > prevArchRank ? 0 : GetPrevUnstructuredProgressPercent(state);
             int maxRatchet = awaitingFirstDeliverable ? 68 : 95;
-            if (consecutiveErrors == 0 && fallbackPct < prevFbPct && prevFbPct <= fallbackPct + 6 && prevFbPct < maxRatchet)
+            // Apply bounded non-decreasing hold INCLUDING during retries (<= +8% slack) so chat bars never drop 42% -> 39%!
+            if (fallbackPct < prevFbPct && prevFbPct <= fallbackPct + 8 && prevFbPct < maxRatchet)
             {
                 fallbackPct = prevFbPct;
             }
-            bool isOverrunning = explicitTargetSec == 0 && elapsedSec > expectedTurnSec * 1.15;
-            string fallbackConf = isOverrunning
+            bool isOverrunning = explicitTargetSec == 0 && elapsedSec > expectedTurnSec * 1.18;
+            string fallbackConf = (consecutiveErrors > 0 || isOverrunning || status == "retrying")
                 ? "low"
-                : ((explicitTargetSec > 0 || (verifiedWrapup && mlPromptSamples >= 20)) ? "high" : "medium");
+                : (explicitTargetSec > 0 ? "high" : "medium");
 
             var ext = GetDict(state, "externalProgress");
             if (ext != null && ext.ContainsKey("percent"))
@@ -1403,9 +1478,9 @@ namespace AntigravityTaskEta
             {
                 milestoneKey = string.Format("step:{0}/{1}", doneSteps, totalSteps);
             }
-            else if (elapsedSec >= 45)
+            else if (elapsedSec >= 75)
             {
-                milestoneKey = string.Format("time:{0}", elapsedSec / 45);
+                milestoneKey = string.Format("time:{0}", elapsedSec / 90);
             }
 
             if (string.IsNullOrEmpty(milestoneKey)) return "{}";
@@ -1476,6 +1551,13 @@ namespace AntigravityTaskEta
             // 1. Deployment / Git release steps first (e.g. "发布版本与回测报告", "推送至 GitHub")
             string[] deployKw = { "部署", "推送", "发布", "打包", "热更新", "deploy", "push", "publish", "release" };
             foreach (string k in deployKw) if (lower.Contains(k)) return "deployment";
+
+            // 1.5 Binary PDF / scanned form parsing, coordinate overlay & visual page verification (~125-220s Python PDF scripting per step, NOT 30s lightweight markdown!)
+            if (ContainsAnyPrompt(lower, "pdf", "坐标", "印章", "考核表", "表单", "矢量")
+                && ContainsAnyPrompt(lower, "解析", "坐标", "填写", "合成", "矢量", "渲染", "逐页", "视觉", "校验"))
+            {
+                return "coding";
+            }
 
             // 2. Document, visualization chart, report & conclusion steps (avoid misclassifying "生成实测对比图表/报告" as a 103s verification suite!)
             string[] docKw = { "语法", "教案", "试卷", "题库", "练习", "专题", "文档", "文章", "排版", "简历", "翻译", "总结", "汇报", "图表", "可视化", "结论", "报告", "pdf", "docx", "ppt", "markdown", "readme", "worksheet", "grammar", "chart", "report" };
@@ -1677,6 +1759,7 @@ namespace AntigravityTaskEta
 
         private static int GetArchetypeRank(string archetype)
         {
+            if (archetype == "remote_sys_ops") return 4;
             if (archetype == "generative_visual") return 4;
             if (archetype == "code_build") return 3;
             if (archetype == "quick_make") return 2;
@@ -1688,6 +1771,18 @@ namespace AntigravityTaskEta
         {
             string s = (prompt ?? "").ToLowerInvariant().Trim();
             if (string.IsNullOrEmpty(s)) return "qa_plan";
+
+            // 1. Remote SSH / NUC / embedded board / hardware & driver / historical archive archaeology (~3.5m-6m)
+            bool isRemoteOrDeviceOps = ContainsAnyPrompt(s, "nuc", "ssh", "jetson", "树莓派", "开发板", "服务器", "工控机", "远程连接", "动捕")
+                || (ContainsAnyPrompt(s, "打印机", "驱动", "网卡", "端口", "局域网") && ContainsAnyPrompt(s, "没法", "无法", "找不到", "连不上", "失败", "报错", "安装"))
+                || (ContainsAnyPrompt(s, "找一找", "找一下", "查一查", "之前有没有") && ContainsAnyPrompt(s, "个月前", "以前", "历史", "备份", "压缩包", "zip"));
+            if (isRemoteOrDeviceOps)
+                return "remote_sys_ops";
+
+            // 2. Existing binary PDF / uploaded attachment parsing, form-filling & document synthesis (~3m-5m)
+            bool isAttachmentOrPdfEng = ContainsAnyPrompt(s, "@[", "这个pdf", "这份pdf", "填写意见", "生成pdf版本", "转成pdf", "考核意见", "考核表");
+            if (isAttachmentOrPdfEng)
+                return "code_build";
 
             bool isMechFastPart = ContainsAnyPrompt(s, "小垫片", "垫片", "螺栓", "螺母", "外径", "内径", "倒角", "公差")
                                   && ContainsAnyPrompt(s, "mm", "step", "stl", "尽快", "快速", "简单");
@@ -1861,18 +1956,21 @@ namespace AntigravityTaskEta
         private static double GetArchetypeDefaultSec(string archetype, string modelName)
         {
             string m = (modelName ?? "").ToLowerInvariant();
+            bool isHigh = m.Contains("high") || m.Contains("xhigh");
             double mult = 1.0;
             if (m.Contains("flash-lite") || m.Contains("flash_lite")) mult = 0.35;
             else if (m.Contains("flash")) mult = 0.52;
-            else if (m.Contains("high") || m.Contains("xhigh")) mult = 1.0;
+            else if (isHigh) mult = 1.0;
             else mult = 0.80;
 
-            if (archetype == "short_qa") return Math.Max(10.0, Math.Round(24.0 * mult));
-            if (archetype == "qa_plan") return Math.Max(14.0, Math.Round(54.0 * mult));
-            if (archetype == "inspect_audit") return Math.Max(22.0, Math.Round(64.0 * mult));
-            if (archetype == "quick_make") return Math.Max(26.0, Math.Round(68.0 * mult));
+            // Physical single-turn LLM floor: High reasoning models take ~48-54s even on a 1-turn Q&A reply!
+            if (archetype == "short_qa") return isHigh ? 48.0 : Math.Max(12.0, Math.Round(24.0 * mult));
+            if (archetype == "qa_plan") return Math.Max(16.0, Math.Round(54.0 * mult));
+            if (archetype == "inspect_audit") return Math.Max(26.0, Math.Round(74.0 * mult));
+            if (archetype == "quick_make") return Math.Max(28.0, Math.Round(74.0 * mult));
             if (archetype == "generative_visual") return Math.Max(55.0, Math.Round(148.0 * mult));
-            return Math.Max(45.0, Math.Round(152.0 * mult));
+            if (archetype == "remote_sys_ops") return Math.Max(95.0, Math.Round(265.0 * mult));
+            return Math.Max(55.0, Math.Round(176.0 * mult));
         }
 
         private static ArrayList BuildAutoMissionStages(Dictionary<string, object> state, string inferredPhase, double expectedTurnSec, string missionStatus)
@@ -1938,6 +2036,31 @@ namespace AntigravityTaskEta
                 return stages;
             }
 
+            // 2.5 Remote SSH / Device / Network Troubleshooting & Archaeology Archetype: 4 operational stages (0 lost LLM time!)
+            if (archetype == "remote_sys_ops")
+            {
+                bool connectedOrProbed = cmdMs > 0L || workCalls >= 2L || isDone;
+                bool deepSearching = workCalls >= 3L || isDone;
+                string r1St = (workCalls > 0L || isDone) ? "done" : "in_progress";
+                string r2St = deepSearching ? "done" : (workCalls > 0L ? "in_progress" : "pending");
+                string r3St = isDone ? "done" : (deepSearching ? "in_progress" : "pending");
+                string r4St = isDone ? "done" : "pending";
+
+                long r1Llm = planPhaseLlm > 0L ? planPhaseLlm : Math.Min(llmMs, Math.Max(4000L, llmMs / 5));
+                long remLlm = Math.Max(0L, llmMs - r1Llm);
+                long r4Llm = isDone ? Math.Min(25000L, Math.Max(2000L, remLlm / 5)) : 0L;
+                long r3Llm = deepSearching ? Math.Max(0L, remLlm - r4Llm) : 0L;
+                long r2Llm = (!deepSearching && workCalls > 0L) ? remLlm : 0L;
+                long r2Cmd = deepSearching ? Math.Min(cmdMs, 3500L) : cmdMs;
+                long r3Cmd = deepSearching ? Math.Max(0L, cmdMs - r2Cmd) : 0L;
+
+                stages.Add(MakeAutoStage("1. 需求解析与检索/排障方案准备", "调研探索", r1St, r1Llm, 0L, 0L, 0L, (int)Math.Max(15, Math.Round(expectedTurnSec * 0.18))));
+                stages.Add(MakeAutoStage("2. 远程主机/系统环境连接探测", "调研探索", r2St, r2Llm, Math.Min(coreMs, 400L), r2Cmd, pluginMs, (int)Math.Max(20, Math.Round(expectedTurnSec * 0.16))));
+                stages.Add(MakeAutoStage("3. 深度目录扫描与命令排查核验", "构建测试", r3St, r3Llm, Math.Max(0L, coreMs - Math.Min(coreMs, 400L)), r3Cmd, 0L, (int)Math.Max(45, Math.Round(expectedTurnSec * 0.50))));
+                stages.Add(MakeAutoStage("4. 排查结果核对与结论汇总输出", "通用执行", r4St, r4Llm, 0L, 0L, 0L, (int)Math.Max(15, Math.Round(expectedTurnSec * 0.16))));
+                return stages;
+            }
+
             // 3. Read-Only Inspection Archetype: advance to Stage 3 during post-read synthesis thinking, zero ghost time on pending!
             if (archetype == "inspect_audit")
             {
@@ -1975,8 +2098,12 @@ namespace AntigravityTaskEta
                 activeIdx = 3;
             }
             long sPlanLlm = planPhaseLlm > 0L ? planPhaseLlm : ((hasRead || hasEdit || hasCmd) ? Math.Min(llmMs, Math.Max(3000L, llmMs / 4)) : llmMs);
-            long sExecLlm = genPhaseLlm > 0L ? genPhaseLlm : Math.Max(0L, llmMs - sPlanLlm - wrapPhaseLlm);
-            long sWrapLlm = wrapPhaseLlm > 0L ? wrapPhaseLlm : (isDone ? Math.Max(1000L, (llmMs - sPlanLlm) / 4) : 0L);
+            long nonPlanLlm = Math.Max(0L, llmMs - sPlanLlm);
+            // Keep 100% of non-plan LLM thinking visible on Stage 3 while Stage 4 is still pending (never hide wrapPhaseLlm inside a zeroed pending Stage 4!)
+            long sWrapLlm = (isDone || activeIdx >= 3)
+                ? (wrapPhaseLlm > 0L ? Math.Min(nonPlanLlm, wrapPhaseLlm) : Math.Max(1000L, nonPlanLlm / 4))
+                : 0L;
+            long sExecLlm = Math.Max(0L, nonPlanLlm - sWrapLlm);
 
             stages.Add(MakeAutoStage("1. 需求理解与方案规划", "调研探索", activeIdx > 0 || isDone ? "done" : "in_progress", sPlanLlm, 0L, 0L, 0L, (int)Math.Max(10, Math.Round(expectedTurnSec * 0.22))));
             if (hasRead || !isDone)
@@ -2026,6 +2153,10 @@ namespace AntigravityTaskEta
             long workCalls = state.ContainsKey("workToolCount") ? GetLong(state, "workToolCount", 0L) : GetLong(state, "toolCallCount", 0L);
             bool inLlm = GetLong(state, "currentToolStartMs", 0L) == 0L && GetLong(state, "currentInvocationStartMs", 0L) > 0L;
 
+            if (arch == "remote_sys_ops")
+            {
+                return workCalls >= 2L ? "远程连接与深度排查期" : "排障方案准备与连接探测期";
+            }
             if (arch == "generative_visual")
             {
                 if (edits > 0L) return "组件校验与内联渲染期";

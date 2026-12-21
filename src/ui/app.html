@@ -766,6 +766,7 @@
         inspect_audit: "检索分析",
         quick_make: "快速生成",
         generative_visual: "交互绘图/UI",
+        remote_sys_ops: "远程/系统排查",
         code_build: "构建执行",
         unstructured: "动态轨迹"
       };
@@ -863,7 +864,10 @@
       eta.totalMinSec = liveElap + remMin;
       eta.totalMaxSec = liveElap + remMax;
       eta.progressPercent = Math.max(2, Math.min(awaitingDeliv ? 68 : 95, pct));
-      if (longOverrun) {
+      if (status === "retrying" || Number(data.consecutiveErrors || 0) > 0) {
+        eta.confidence = "low";
+        eta.confidenceReason = eta.confidenceReason || "重试动态修正";
+      } else if (longOverrun) {
         eta.confidence = inFlightSec > 48 ? "low" : "medium";
         eta.confidenceReason = "长思考生成中";
       }
@@ -899,6 +903,7 @@
 
       const statusTextMap = {
         running: "整场任务执行中",
+        waiting_user: "⏸ 等待用户确认选项 (计时已暂停)",
         background_running: "后台长任务 / 巡检运行中",
         paused_unfinished: "阶段已暂停 (计时已停)",
         canceled: "⏹ 该会话已在聊天框取消 (计时已停)",
@@ -925,18 +930,23 @@
         if (totalEstLabelEl) totalEstLabelEl.textContent = "本场预测对照 (预计 vs 实测)";
         if (elapsedLabelEl) elapsedLabelEl.textContent = "整场最终实际耗时";
         const lastEst = Number(eta.lastLiveTotalEstSec || initPoint || elapsedSec);
+        const convAcc = (lastEst > 0 && elapsedSec > 0)
+          ? Math.round((Math.min(lastEst, elapsedSec) / Math.max(lastEst, elapsedSec)) * 100)
+          : 100;
         const ratioAcc = (initPoint > 0 && elapsedSec > 0)
           ? Math.round((Math.min(initPoint, elapsedSec) / Math.max(initPoint, elapsedSec)) * 100)
           : 100;
-        document.getElementById("totalEstVal").textContent = "初始约 " + formatSec(initPoint) + " (" + ratioAcc + "% 准)";
-        document.getElementById("baselineSub").textContent = "收尾前预计 ~" + formatSec(lastEst) + " · 区间 " + formatSec(initMin) + "–" + formatSec(initMax);
+        document.getElementById("totalEstVal").textContent = "收敛约 " + formatSec(lastEst) + " (" + convAcc + "% 准)";
+        document.getElementById("baselineSub").textContent = "起步盲猜 ~" + formatSec(initPoint) + " (" + ratioAcc + "% 准) · 区间 " + formatSec(initMin) + "–" + formatSec(initMax);
       } else {
         if (totalEstLabelEl) totalEstLabelEl.textContent = "整场预计总耗时";
         if (elapsedLabelEl) elapsedLabelEl.textContent = "整场累计已耗时";
         document.getElementById("totalEstVal").textContent = "约 " + formatSec(totPoint) + " (" + formatSec(totMin) + "–" + formatSec(totMax) + ")";
         document.getElementById("baselineSub").textContent = expTarget > 0
           ? ("目标锚定 " + formatSec(expTarget) + " · 初始约 " + formatSec(initPoint))
-          : ("初始基线: 约 " + formatSec(initPoint) + " (" + formatSec(initMin) + "–" + formatSec(initMax) + ")");
+          : (totPoint > initPoint * 1.42
+            ? ("起步预估 ~" + formatSec(initPoint) + " → 已随实测负载动态升档")
+            : ("起步预估: 约 " + formatSec(initPoint) + " (" + formatSec(initMin) + "–" + formatSec(initMax) + ")"));
       }
 
       document.getElementById("elapsedVal").textContent = formatSec(elapsedSec);
@@ -950,6 +960,10 @@
           ? "已停止计时"
           : ("约 " + formatSec(remPoint) + " (" + formatSec(remMin) + "–" + formatSec(remMax) + ")"));
 
+      if (status === "retrying" || Number(data.consecutiveErrors || 0) > 0) {
+        eta.confidence = "low";
+        if (!eta.confidenceReason) eta.confidenceReason = "重试修正";
+      }
       const confMap = { high: "高", medium: "中", low: "低" };
       const confNote = eta.confidenceReason ? (" (" + eta.confidenceReason + ")") : "";
       const vel = eta.velocityFactor ? (" · v=" + eta.velocityFactor + "x") : "";

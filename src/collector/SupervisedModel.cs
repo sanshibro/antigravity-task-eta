@@ -223,7 +223,7 @@ namespace AntigravityTaskEta
             x[1] = Math.Log(1.0 + Math.Max(6.0, ewmaAnchorSec));
             // Centered continuous features (0 = typical baseline mission, so w0[1]*x[1] stays unbiased!)
             x[2] = Math.Max(-0.6, Math.Min(0.9, (Math.Log(1.0 + clean.Length) - 3.4) / 3.0));
-            bool hasAtt = hasAttachment || ContainsAny(low, "image/png", "image/jpeg", "attachment:", ".png", ".jpg", "图片", "截图", "照片");
+            bool hasAtt = hasAttachment || ContainsAny(low, "image/png", "image/jpeg", "attachment:", ".png", ".jpg", ".pdf", ".docx", ".xlsx", ".step", "@[", "这个pdf", "这份", "图片", "截图", "照片", "附件");
             x[3] = hasAtt ? 1.0 : 0.0;
             x[4] = Math.Max(-0.6, Math.Min(1.0, (Math.Log(1.0 + Math.Max(0L, priorSessionSteps)) - 3.8) / 3.2));
             x[5] = prevMissionSec > 2.0
@@ -243,18 +243,21 @@ namespace AntigravityTaskEta
                 "做个", "做一个", "写个", "写一个", "分析一下问题", "好好分析",
                 "implement", "fix", "build", "deploy", "draw", "render", "design", "create");
             bool isConfirm = clean.Length <= 22 && !ContainsAny(low, "?", "？", "吗", "呢") && ContainsAny(low, "开始", "继续", "做起来", "执行", "开干", "搞起来", "go ahead", "proceed", "start");
-            bool isDoc = !isCreativeVisual
-                         && (ContainsAny(low, "语法", "教案", "试卷", "题库", "练习", "专题", "小测", "单词", "pdf", "docx", "ppt", "简历", "翻译", "自我鉴定", "速查", "文档", "指南", "手册", "readme", "cheatsheet")
+            bool isBinaryPdfOrForm = ContainsAny(low, "填写", "盖章", "签字", "这个pdf", "这份pdf", "解析pdf", "合成pdf", "转成pdf", "生成pdf版本", "考核意见", "考核表", "@[");
+            bool isRemoteSysOps = ContainsAny(low, "nuc", "ssh", "jetson", "树莓派", "开发板", "服务器", "工控机", "动捕", "局域网", "打印机", "驱动", "网卡", "端口")
+                                  || (ContainsAny(low, "找一找", "找一下", "查一查", "之前有没有") && ContainsAny(low, "个月前", "以前", "历史", "备份", "zip"));
+            bool isDoc = !isCreativeVisual && !isBinaryPdfOrForm && !isRemoteSysOps
+                         && (ContainsAny(low, "语法", "教案", "试卷", "题库", "练习", "专题", "小测", "单词", "ppt", "简历", "翻译", "速查", "文档", "指南", "手册", "readme", "cheatsheet")
                              || ContainsAny(low, "尽快", "快速", "简单")
                              || isMechFastPart)
                          && !ContainsAny(low, "编译", "构建", "压测", "重构", "热更新", "推送", "c#", "csc");
             // True Q&A requires an explicit interrogative marker (never assume short imperative commands <=28 chars are Q&A!)
-            bool isPureQa = !hasMutationVerb && !isConfirm && !hasAtt
+            bool isPureQa = !hasMutationVerb && !isConfirm && !hasAtt && !isBinaryPdfOrForm && !isRemoteSysOps
                             && ContainsAny(low, "?", "？", "吗", "呢", "是什么", "是啥", "为什么", "为啥", "咋样", "怎么样", "总结一下", "接下来我们要做什么", "还要进行", "区别", "怎么看");
             bool hasHardCodeVerb = ContainsAny(low, "代码", "修改", "修复", "重构", "升级", "编译", "前端", "服务端", "bug", "implement", "refactor", "fix");
-            bool isCode = hasHardCodeVerb || isCreativeVisual || (!isDoc && ContainsAny(low, "插件", "开发", "实现", "脚本"));
-            bool isVerify = ContainsAny(low, "编译", "构建", "测试", "压测", "实测", "校准", "回测", "训练", "验证", "build", "compile", "test", "benchmark");
-            bool isHeavy = isCreativeVisual || ContainsAny(low, "cad", "fea", "仿真", "建模", "浏览器", "子代理", "并发", "多轮", "长时间", "监督学习");
+            bool isCode = hasHardCodeVerb || isCreativeVisual || isBinaryPdfOrForm || (!isDoc && ContainsAny(low, "插件", "开发", "实现", "脚本"));
+            bool isVerify = isRemoteSysOps || ContainsAny(low, "编译", "构建", "测试", "压测", "实测", "校准", "回测", "训练", "验证", "build", "compile", "test", "benchmark");
+            bool isHeavy = isCreativeVisual || isBinaryPdfOrForm || isRemoteSysOps || ContainsAny(low, "cad", "fea", "仿真", "建模", "浏览器", "子代理", "并发", "多轮", "长时间", "监督学习");
 
             x[7] = isConfirm ? 1.0 : 0.0;
             x[8] = isPureQa ? 1.0 : 0.0;
@@ -294,10 +297,12 @@ namespace AntigravityTaskEta
 
             string clean = CleanUserPrompt(rawPrompt);
             string low = clean.ToLowerInvariant();
-            bool hasAttach = hasAttachment || ContainsAny(low, "image/png", "image/jpeg", "attachment:", ".png", ".jpg", "图片", "截图", "照片");
-            bool isDocDomain = ContainsAny(low, "语法", "教案", "试卷", "题库", "练习", "专题", "小测", "单词", "pdf", "docx", "ppt", "简历", "自我鉴定")
+            bool hasAttach = hasAttachment || ContainsAny(low, "image/png", "image/jpeg", "attachment:", ".png", ".jpg", ".pdf", ".docx", "@[", "这个pdf", "这份", "图片", "截图", "照片");
+            bool isBinaryPdfEdit = ContainsAny(low, "填写", "这个pdf", "这份pdf", "解析pdf", "合成pdf", "生成pdf版本", "坐标", "考核意见", "考核表", "@[");
+            bool isDocDomain = !isBinaryPdfEdit
+                               && ContainsAny(low, "语法", "教案", "试卷", "题库", "练习", "专题", "小测", "单词", "ppt", "简历")
                                && !ContainsAny(low, "编译", "构建", "压测", "github", "插件", "c#", "csc");
-            bool isHeavyTest = ContainsAny(low, "压测", "实测", "回测", "交叉验证", "基准", "cad", "fea", "仿真", "多轮", "监督学习");
+            bool isHeavyTest = isBinaryPdfEdit || ContainsAny(low, "压测", "实测", "回测", "交叉验证", "基准", "cad", "fea", "仿真", "多轮", "监督学习", "打印机", "驱动", "nuc", "ssh");
 
             double anchor = Math.Max(8.0, ewmaPriorSumSec);
             double[] x = new double[Dim];
