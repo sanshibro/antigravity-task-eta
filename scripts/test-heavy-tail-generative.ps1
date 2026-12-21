@@ -103,5 +103,41 @@ $s274 = Get-LiveState $cid
 Write-Host ("t=274s (post-write) | Pct=" + $s274.eta.progressPercent + "% | Stage2=" + $s274.steps[1].status + " | Stage3=" + $s274.steps[2].status)
 if ($s274.eta.progressPercent -le 68) { throw ("Progress should advance past 68% once write_file succeeds, got " + $s274.eta.progressPercent) }
 
+Write-Host "=== Step F: HP Printer Scenario - 72s Turn-1 Thinking BEFORE 4-Step update_steps Arrives (Must NOT Lock at 94%!) ==="
+$hpCid = "hp-printer-ratchet-01"
+$hpPromptJson = "HP 2606sdw \u6253\u5370\u673a\u5b89\u88c5\u9a71\u52a8\u540e\u65e0\u6cd5\u627e\u5230\u6253\u5370\u673a"
+Invoke-Hook ('{"hookEventName":"PreInvocation","conversationId":"' + $hpCid + '","modelName":"gemini-4-carbon-high","invocationNum":0,"lastUserInput":"' + $hpPromptJson + '"}') | Out-Null
+
+# Simulate 72s initial thinking before update_steps is called
+$hpPath = Join-Path $TempData ("state\" + $hpCid + ".json")
+$hpRaw = Get-Content $hpPath -Raw -Encoding UTF8 | ConvertFrom-Json
+$hpRaw.updatedAtMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - 72000
+$hpRaw.currentInvocationStartMs = $hpRaw.updatedAtMs
+# Even inject a polluted 94% pre-plan progressPercent to prove immediate self-healing!
+$hpRaw.eta.progressPercent = 94
+[System.IO.File]::WriteAllText($hpPath, ($hpRaw | ConvertTo-Json -Depth 10 -Compress), (New-Object System.Text.UTF8Encoding($false)))
+
+$stepsPayload = '{"hookEventName":"PreToolUse","conversationId":"' + $hpCid + '","modelName":"gemini-4-carbon-high","invocationNum":0,"toolCall":{"id":"u1","name":"update_steps","args":{"steps":[{"title":"\u68c0\u67e5\u9a71\u52a8\u5b89\u88c5\u72b6\u6001\u4e0e\u7f51\u7edc\u73af\u5883","status":"in_progress"},{"title":"\u626b\u63cf\u5c40\u57df\u7f51\u5b9a\u4f4d\u60e0\u666e\u6253\u5370\u673a","status":"pending"},{"title":"\u914d\u7f6e\u6253\u5370\u673a\u7aef\u53e3\u5e76\u6dfb\u52a0\u6253\u5370\u961f\u5217","status":"pending"},{"title":"\u9a8c\u8bc1\u6253\u5370\u673a\u5c31\u7eea\u72b6\u6001","status":"pending"}]}}}'
+Invoke-Hook $stepsPayload | Out-Null
+$hpStep1 = Get-LiveState $hpCid
+Write-Host ("HP Step 1/4 (72s elapsed) | Pct=" + $hpStep1.eta.progressPercent + "% | StepPct=" + $hpStep1.eta.stepProgressPercent + "% | TotalEst=" + $hpStep1.eta.totalPointSec + "s")
+if ($hpStep1.eta.progressPercent -gt 38) {
+    throw ("Step 1/4 at 72s must NOT lock at 94%! Got " + $hpStep1.eta.progressPercent + "%")
+}
+
+# Advance to Step 2/4 at 113s elapsed
+$hpRaw = Get-Content $hpPath -Raw -Encoding UTF8 | ConvertFrom-Json
+$hpRaw.updatedAtMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - 41000
+$hpRaw.currentInvocationStartMs = $hpRaw.updatedAtMs
+[System.IO.File]::WriteAllText($hpPath, ($hpRaw | ConvertTo-Json -Depth 10 -Compress), (New-Object System.Text.UTF8Encoding($false)))
+
+$steps2Payload = '{"hookEventName":"PreToolUse","conversationId":"' + $hpCid + '","modelName":"gemini-4-carbon-high","invocationNum":1,"toolCall":{"id":"u2","name":"update_steps","args":{"steps":[{"title":"\u68c0\u67e5\u9a71\u52a8\u5b89\u88c5\u72b6\u6001\u4e0e\u7f51\u7edc\u73af\u5883","status":"done"},{"title":"\u626b\u63cf\u5c40\u57df\u7f51\u5b9a\u4f4d\u60e0\u666e\u6253\u5370\u673a","status":"in_progress"},{"title":"\u914d\u7f6e\u6253\u5370\u673a\u7aef\u53e3\u5e76\u6dfb\u52a0\u6253\u5370\u961f\u5217","status":"pending"},{"title":"\u9a8c\u8bc1\u6253\u5370\u673a\u5c31\u7eea\u72b6\u6001","status":"pending"}]}}}'
+Invoke-Hook $steps2Payload | Out-Null
+$hpStep2 = Get-LiveState $hpCid
+Write-Host ("HP Step 2/4 (113s elapsed) | Pct=" + $hpStep2.eta.progressPercent + "% | StepPct=" + $hpStep2.eta.stepProgressPercent + "% | TotalEst=" + $hpStep2.eta.totalPointSec + "s")
+if ($hpStep2.eta.progressPercent -lt 25 -or $hpStep2.eta.progressPercent -gt 58) {
+    throw ("Step 2/4 at 113s should be ~35-50%, got " + $hpStep2.eta.progressPercent + "%")
+}
+
 Remove-Item -Recurse -Force $TempData -ErrorAction SilentlyContinue
-Write-Host "ALL PELICAN HEAVY-TAIL & CAUSAL STAGE ASSERTIONS PASSED!"
+Write-Host "ALL PELICAN HEAVY-TAIL, HP PRINTER RATCHET & CAUSAL STAGE ASSERTIONS PASSED!"

@@ -922,9 +922,24 @@ namespace AntigravityTaskEta
 
                 int liveTotalPoint = liveElapsedSec + liveRemPoint;
                 int prevPct = eta.ContainsKey("progressPercent") ? Convert.ToInt32(eta["progressPercent"]) : 2;
-                int livePct = liveTotalPoint > 0
+                int timePct = liveTotalPoint > 0
                     ? (int)Math.Round((liveElapsedSec / (double)liveTotalPoint) * 100.0)
                     : prevPct;
+                int livePct = timePct;
+
+                int maxCap = awaitingDeliverable ? 68 : (longStreamOverrun && !hasExplicitSteps ? 88 : 96);
+                if (hasExplicitSteps && expTarget == 0L)
+                {
+                    int stepPct = eta.ContainsKey("stepProgressPercent") ? Convert.ToInt32(eta["stepProgressPercent"]) : timePct;
+                    int doneSt = eta.ContainsKey("doneSteps") ? Convert.ToInt32(eta["doneSteps"]) : 0;
+                    int totSt = eta.ContainsKey("totalSteps") ? Convert.ToInt32(eta["totalSteps"]) : 0;
+                    livePct = (int)Math.Round(0.60 * timePct + 0.40 * stepPct);
+                    if (totSt >= 2 && doneSt < totSt)
+                    {
+                        int countCap = (int)Math.Round(((doneSt + 0.90) / (double)totSt) * 100.0);
+                        maxCap = Math.Min(95, Math.Max(countCap, stepPct + 8));
+                    }
+                }
 
                 // Deliverable-gated progress cap: never jump to 91% before first file/artifact is written!
                 if (awaitingDeliverable && livePct > 56)
@@ -935,9 +950,9 @@ namespace AntigravityTaskEta
                 {
                     livePct = Math.Min(88, 82 + (int)Math.Round(6.0 * (1.0 - Math.Exp(-(livePct - 82) / 14.0))));
                 }
-                int maxCap = awaitingDeliverable ? 68 : (longStreamOverrun && !hasExplicitSteps ? 88 : 96);
                 livePct = Math.Max(2, Math.Min(maxCap, livePct));
-                if (livePct < prevPct && prevPct < maxCap)
+                // Bounded smoothing: never allow a stale pre-plan 94% to override true arithmetic progress by more than +6%!
+                if (livePct < prevPct && prevPct <= livePct + 6 && prevPct < maxCap)
                 {
                     livePct = prevPct;
                 }

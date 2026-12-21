@@ -1162,18 +1162,26 @@ namespace AntigravityTaskEta
                 int totalMin = elapInt + etaMin;
                 int totalMax = elapInt + etaMax;
 
-                int finalPct = totalPoint > 0
+                int timePct = totalPoint > 0
                     ? (int)Math.Round((elapsedSec / (double)totalPoint) * 100.0)
                     : stepPct;
-                if (explicitTargetSec > 0 && totalMin > 0)
+                int finalPct = explicitTargetSec > 0
+                    ? (int)Math.Round(0.68 * timePct + 0.32 * stepPct)
+                    : (int)Math.Round(0.58 * timePct + 0.42 * stepPct);
+
+                // Unfinished step ceiling: never display 90%+ when multiple steps in update_steps haven't even completed!
+                int stepCap = 96;
+                if (explicitTargetSec == 0 && totalCount >= 2 && doneCount < totalCount)
                 {
-                    int timePct = (int)Math.Round((elapsedSec / Math.Max(1.0, elapsedSec + remMeanSec)) * 100.0);
-                    finalPct = (int)Math.Round(0.68 * timePct + 0.32 * stepPct);
+                    int countCap = (int)Math.Round(((doneCount + 0.88) / (double)totalCount) * 100.0);
+                    stepCap = Math.Min(95, Math.Max(countCap, stepPct + 7));
                 }
-                finalPct = Math.Max(2, Math.Min(96, finalPct));
-                // Monotonic ratchet: hold steady (pause) during error retries instead of crashing backward by 20+%
-                int prevPctStep = GetPrevProgressPercent(state);
-                if (finalPct < prevPctStep && prevPctStep < 96)
+                finalPct = Math.Max(2, Math.Min(stepCap, finalPct));
+
+                // Scope-aware bounded ratchet: only smooth minor dips (<= 6%) within the same structured step count;
+                // never inherit an inflated pre-plan unstructured 94% when update_steps first arrives!
+                int prevPctStep = GetPrevStructuredProgressPercent(state, totalCount);
+                if (finalPct < prevPctStep && prevPctStep <= finalPct + 6 && prevPctStep < stepCap)
                 {
                     finalPct = prevPctStep;
                 }
@@ -1319,9 +1327,9 @@ namespace AntigravityTaskEta
                 fallbackPct = Math.Min(68, 56 + (int)Math.Round(12.0 * (1.0 - Math.Exp(-(fallbackPct - 56) / 22.0))));
             }
             fallbackPct = Math.Max(2, Math.Min(95, fallbackPct));
-            int prevFbPct = GetPrevProgressPercent(state);
+            int prevFbPct = archRank > prevArchRank ? 0 : GetPrevUnstructuredProgressPercent(state);
             int maxRatchet = awaitingFirstDeliverable ? 68 : 95;
-            if (consecutiveErrors == 0 && fallbackPct < prevFbPct && prevFbPct < maxRatchet)
+            if (consecutiveErrors == 0 && fallbackPct < prevFbPct && prevFbPct <= fallbackPct + 6 && prevFbPct < maxRatchet)
             {
                 fallbackPct = prevFbPct;
             }
@@ -1574,20 +1582,24 @@ namespace AntigravityTaskEta
             return "tool:" + toolName;
         }
 
-        private static int GetPrevProgressPercent(Dictionary<string, object> state)
+        private static int GetPrevStructuredProgressPercent(Dictionary<string, object> state, int currentTotalSteps)
         {
             var prevEta = GetDict(state, "eta");
             if (prevEta == null) return 0;
+            int prevTotalSteps = (int)GetLong(prevEta, "totalSteps", 0L);
+            // Never carry over pre-plan unstructured percentage (prevTotalSteps == 0) or when plan expanded with new steps!
+            if (prevTotalSteps <= 0 || currentTotalSteps > prevTotalSteps) return 0;
             int p = (int)GetLong(prevEta, "progressPercent", 0L);
-            if (p >= 100) return 0;
-            long prevTot = GetLong(prevEta, "totalPointSec", 0L);
-            double curElap = GetLong(state, "activeElapsedMs", 0L) / 1000.0;
-            if (prevTot > 5L && curElap > 1.0)
-            {
-                int interpPrev = Math.Min(94, (int)Math.Round((Math.Max(0.0, curElap - 0.8) / (double)prevTot) * 100.0));
-                if (interpPrev > p) p = interpPrev;
-            }
-            return p;
+            return p >= 100 ? 0 : p;
+        }
+
+        private static int GetPrevUnstructuredProgressPercent(Dictionary<string, object> state)
+        {
+            var prevEta = GetDict(state, "eta");
+            if (prevEta == null) return 0;
+            if (GetLong(prevEta, "totalSteps", 0L) > 0L) return 0;
+            int p = (int)GetLong(prevEta, "progressPercent", 0L);
+            return p >= 100 ? 0 : p;
         }
 
         private static void RecordPhaseLlmMs(Dictionary<string, object> state, long durMs)
@@ -1733,7 +1745,11 @@ namespace AntigravityTaskEta
             if (hasQuickMake && !hasHeavyPipeline)
                 return "quick_make";
 
-            string[] codeMarkers = { "修改", "修复", "实现", "编写", "重构", "升级", "编译", "部署", "推送", "画", "生成", "fix", "implement", "refactor" };
+            // System / device / driver / network troubleshooting prompts involve multi-command diagnosis & configuration (~2.5m-5m)
+            if (ContainsAnyPrompt(s, "打印机", "驱动", "网卡", "端口", "局域网") && ContainsAnyPrompt(s, "没法", "无法", "找不到", "连不上", "失败", "报错", "安装"))
+                return "code_build";
+
+            string[] codeMarkers = { "修改", "修复", "实现", "编写", "重构", "升级", "编译", "部署", "推送", "画", "生成", "安装", "配置", "解决", "fix", "implement", "refactor" };
             foreach (string cm in codeMarkers)
             {
                 if (s.Contains(cm)) return hasHeavyPipeline ? "code_build" : "quick_make";

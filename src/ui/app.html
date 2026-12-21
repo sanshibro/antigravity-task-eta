@@ -793,16 +793,38 @@
       if (!data || !data.eta) return;
       const eta = data.eta;
       const status = data.status || "running";
-      if ((status !== "running" && status !== "retrying" && status !== "background_running") || eta.heavyTailApplied) {
+      if (status !== "running" && status !== "retrying" && status !== "background_running") {
         return;
       }
       const expTarget = Number(eta.explicitTargetSec || data.explicitTargetSec || 0);
-      if (expTarget > 0) return;
-
       const liveElap = Math.round(Number(data.activeElapsedMs || 0) / 1000);
+      const explicitSteps = Array.isArray(data.steps) && data.steps.length > 0 && !data.steps[0].isAutoStage;
+
+      // Always enforce arithmetic & step-ceiling self-consistency (heals any stale 94% ratchet carried across update_steps!)
+      if (explicitSteps && expTarget === 0) {
+        const remNow = Math.max(1, Number(eta.etaPointSec != null ? eta.etaPointSec : Math.round((Number(eta.etaMinSec || 0) + Number(eta.etaMaxSec || 0)) / 2)));
+        const totNow = Math.max(1, liveElap + remNow);
+        const timePct = Math.round((liveElap / totNow) * 100);
+        const doneSt = data.steps.filter(s => s.status === "done" || s.status === "skipped").length;
+        const totSt = data.steps.length;
+        const stepPct = Number(eta.stepProgressPercent || Math.round((doneSt / Math.max(1, totSt)) * 100));
+        let consistentPct = Math.round(0.60 * timePct + 0.40 * stepPct);
+        let stepCap = 95;
+        if (totSt >= 2 && doneSt < totSt) {
+          stepCap = Math.min(95, Math.max(Math.round(((doneSt + 0.90) / totSt) * 100), stepPct + 8));
+        }
+        consistentPct = Math.max(2, Math.min(stepCap, consistentPct));
+        const curPct = Number(eta.progressPercent || 0);
+        if (curPct > consistentPct + 6 || curPct > stepCap) {
+          eta.progressPercent = consistentPct;
+        }
+        return;
+      }
+
+      if (eta.heavyTailApplied || expTarget > 0) return;
+
       const hookMs = Number(data.lastHookAtMs || data.updatedAtMs || 0);
       const inFlightSec = hookMs > 0 ? Math.max(0, Math.round((Date.now() - hookMs) / 1000)) : 0;
-      const explicitSteps = Array.isArray(data.steps) && data.steps.length > 0 && !data.steps[0].isAutoStage;
       const awaitingDeliv = !explicitSteps && (
         Boolean(eta.awaitingDeliverable) ||
         (Boolean(data.hasCreationIntent) && Number(data.editsCount || 0) === 0 && Number(data.heavyCallsCount || 0) === 0)

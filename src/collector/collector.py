@@ -451,9 +451,14 @@ def recompute_eta(state: dict, ewma: dict, ts: int, ml: dict | None = None) -> N
         eta_max = max(eta_min + 2, rem_point + half_high)
         tot_point = elap_int + rem_point
         tot_min, tot_max = elap_int + eta_min, elap_int + eta_max
-        final_pct = max(2, min(96, round((elapsed_sec / max(1.0, tot_point)) * 100)))
-        prev_pct = int((state.get("eta") or {}).get("progressPercent", 0))
-        if prev_pct < 100 and final_pct < prev_pct and prev_pct < 96:
+        time_pct = round((elapsed_sec / max(1.0, tot_point)) * 100)
+        final_pct = round(0.58 * time_pct + 0.42 * step_pct) if exp_target == 0 else round(0.68 * time_pct + 0.32 * step_pct)
+        step_cap = min(95, max(round(((done_cnt + 0.88) / max(1, total_cnt)) * 100), step_pct + 7)) if (exp_target == 0 and total_cnt >= 2 and done_cnt < total_cnt) else 96
+        final_pct = max(2, min(step_cap, final_pct))
+        prev_eta_obj = state.get("eta") or {}
+        prev_tot_steps = int(prev_eta_obj.get("totalSteps", 0) or 0)
+        prev_pct = int(prev_eta_obj.get("progressPercent", 0)) if (0 < prev_tot_steps and total_cnt <= prev_tot_steps) else 0
+        if prev_pct < 100 and final_pct < prev_pct <= final_pct + 6 and prev_pct < step_cap:
             final_pct = prev_pct
 
         phase = f"{min(total_cnt, done_cnt + 1)}/{total_cnt} · {active_title}" if active_title else f"已完成 {done_cnt}/{total_cnt} 步"
@@ -538,8 +543,9 @@ def recompute_eta(state: dict, ewma: dict, ts: int, ml: dict | None = None) -> N
     tot_point = elap_int + rem_point
     tot_min, tot_max = elap_int + eta_min, elap_int + eta_max
     pct = max(2, min(95, round((elapsed_sec / max(1.0, tot_point)) * 100)))
-    prev_fb_pct = int((state.get("eta") or {}).get("progressPercent", 0))
-    if prev_fb_pct < 100 and pct < prev_fb_pct and prev_fb_pct < 95:
+    prev_eta_fb = state.get("eta") or {}
+    prev_fb_pct = int(prev_eta_fb.get("progressPercent", 0)) if int(prev_eta_fb.get("totalSteps", 0) or 0) == 0 else 0
+    if prev_fb_pct < 100 and pct < prev_fb_pct <= pct + 6 and prev_fb_pct < 95:
         pct = prev_fb_pct
     state["eta"] = {
         "progressPercent": pct,

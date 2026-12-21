@@ -99,7 +99,7 @@ def interpolate_in_flight(state: dict) -> dict:
             live_pct = min(68, 56 + round(12 * (1.0 - (2.718281828 ** (-(live_pct - 56) / 22.0)))))
         max_cap = 68 if awaiting_deliv else (88 if long_overrun else 96)
         live_pct = max(2, min(max_cap, live_pct))
-        if live_pct < prev_pct and prev_pct < max_cap:
+        if live_pct < prev_pct <= live_pct + 6 and prev_pct < max_cap:
             live_pct = prev_pct
         if long_overrun:
             eta["confidence"] = "low" if delta_s > 48 else "medium"
