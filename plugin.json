@@ -1,8 +1,8 @@
 {
   "name": "task-eta",
   "displayName": "Task ETA & Progress Bar",
-  "version": "0.6.0",
-  "description": "Real-time visual progress bars, multi-task concurrent monitor, and Online Supervised Learning (Bayesian Ridge RLS + Conformal) ETA estimation for Google Antigravity.",
+  "version": "2.0.0",
+  "description": "Zero-intrusion passive Task ETA & Progress Bar for Google Antigravity powered by Empirical Conditional Survival Quantiles (P50 countdown & P10-P90 interval), honest Option A time-ratio progress, and immutable checkpoint snapshots.",
   "logo": "assets/logo.svg",
   "author": {
     "name": "sanshibro",
@@ -15,7 +15,7 @@
   },
   "suggestedPrompts": [
     "Show the live progress bar and estimated remaining time for the current task",
-    "Analyze historical task duration breakdown across tools and installed plugins",
-    "Calibrate ETA command and plugin priors for this workspace"
+    "Inspect checkpoint prediction snapshots and historical duration distribution",
+    "Open the Task ETA 2.0 multi-session progress dashboard"
   ]
 }

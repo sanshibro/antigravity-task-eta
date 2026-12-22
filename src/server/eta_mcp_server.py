@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """
-Cross-platform zero-dependency stdio MCP Server + MCP App host for Antigravity Task ETA.
-Serves ui://task-eta/app.html (text/html;profile=mcp-app) and live progress bar tools.
+Task ETA 2.0 Cross-Platform Single-Source-of-Truth stdio MCP Server + MCP App Host.
+Shares evaluate_survival_eta from collector.py so Collector, Server, and UI are 100% consistent!
 """
+
+from __future__ import annotations
 
 import json
 import os
@@ -10,7 +12,34 @@ import sys
 import time
 from pathlib import Path
 
+# Import unified V2 survival & file-locking primitives from collector.py
+COLLECTOR_DIR = Path(__file__).resolve().parents[1] / "collector"
+if str(COLLECTOR_DIR) not in sys.path:
+    sys.path.insert(0, str(COLLECTOR_DIR))
+
+from collector import (  # noqa: E402
+    ENGINE_VERSION,
+    bootstrap_corpus,
+    ensure_frozen_checkpoints,
+    evaluate_survival_eta,
+    extract_user_request_only,
+    file_lock,
+    has_explicit_steps,
+    inspect_transcript_tail,
+    read_json_safe,
+    write_json_atomic,
+    write_json_atomic_unlocked,
+)
+
 APP_URI = "ui://task-eta/app.html"
+_LAST_SEQ = 0
+
+
+def next_server_seq() -> int:
+    global _LAST_SEQ
+    now = int(time.time() * 1000)
+    _LAST_SEQ = (now if now > _LAST_SEQ else _LAST_SEQ + 1)
+    return _LAST_SEQ
 
 
 def parse_cli_args(argv: list[str]) -> tuple[Path, Path]:
@@ -45,217 +74,144 @@ def parse_cli_args(argv: list[str]) -> tuple[Path, Path]:
 def resolve_conv_id(data_dir: Path, requested: str) -> str:
     if requested:
         return requested
-    latest = data_dir / "state" / "_latest.json"
-    if latest.exists():
-        try:
-            return str(json.loads(latest.read_text(encoding="utf-8")).get("latestConversationId", "default"))
-        except Exception:
-            pass
-    return "default"
+    d = read_json_safe(data_dir / "state" / "_latest.json")
+    return str(d.get("latestConversationId") or "default")
 
 
-def interpolate_in_flight(state: dict) -> dict:
+def is_active_status(status: str) -> bool:
+    return status in ("running", "retrying", "background_running", "waiting_user")
+
+
+def detect_external_cancel_safe(state: dict, cid: str, state_path: Path) -> None:
     status = str(state.get("status", ""))
-    if status not in ("running", "retrying", "background_running"):
-        return state
-    updated_at = int(state.get("updatedAtMs", 0) or 0)
-    if updated_at <= 0:
-        return state
+    if status not in ("running", "retrying"):
+        return
+    tel = inspect_transcript_tail({"transcriptPath": state.get("transcriptPath", "")}, cid)
+    if not tel or not tel.get("lastStepIsCanceled"):
+        return
+    m_step = int(state.get("missionStartUserStepIndex", -1))
+    if m_step >= 0 and int(tel.get("lastStepIndex", -1)) < m_step:
+        return
+    if int(tel.get("latestUserStepIndex", -1)) > int(tel.get("lastStepIndex", -1)):
+        return
     now = int(time.time() * 1000)
-    in_flight = max(0, now - updated_at)
-    if in_flight <= 0 or in_flight > 14_400_000:
-        return state
+    with file_lock(state_path):
+        fresh = read_json_safe(state_path)
+        if not fresh or fresh.get("status") not in ("running", "retrying"):
+            return
+        if fresh.get("missionGeneration", 1) != state.get("missionGeneration", 1):
+            return
+        in_flight = max(0, min(3_600_000, now - int(fresh.get("updatedAtMs", now) or now)))
+        fresh["activeElapsedMs"] = int(fresh.get("activeElapsedMs", 0) or 0) + in_flight
+        fresh["updatedAtMs"] = now
+        fresh["status"] = "canceled"
+        fresh["backgroundActive"] = False
+        fresh["frozenProgressPercent"] = int((fresh.get("eta") or {}).get("progressPercent", 10) or 10)
+        fresh["currentActivity"] = "已停止 (检测到用户手动取消)"
+        write_json_atomic_unlocked(state_path, fresh)
+        state.update(fresh)
 
-    live_active = int(state.get("activeElapsedMs", 0) or 0) + in_flight
-    state["activeElapsedMs"] = live_active
-    eta = state.get("eta")
-    if isinstance(eta, dict):
-        live_elap = round(live_active / 1000.0)
-        prev_elap = int(eta.get("elapsedSec", live_elap) or live_elap)
-        delta_s = max(0, live_elap - prev_elap)
-        old_min = int(eta.get("etaMinSec", 10) or 10)
-        old_max = int(eta.get("etaMaxSec", 18) or 18)
-        old_pt = int(eta.get("etaPointSec", (old_min + old_max) // 2) or 12)
-        diff_rem = float(old_pt - delta_s)
-        tau_rem = max(1.5, old_pt * 0.085)
-        soft_rem = 0.5 * (diff_rem + (diff_rem * diff_rem + 4.0 * tau_rem * tau_rem) ** 0.5)
-        overrun_start = old_pt * 0.68
-        tail_rem = (delta_s - overrun_start) * 0.55 if delta_s > overrun_start else 0.0
-        raw_rem = soft_rem + tail_rem
-        awaiting_deliv = bool(eta.get("awaitingDeliverable")) or (bool(state.get("hasCreationIntent")) and int(state.get("editsCount", 0) or 0) == 0)
-        if awaiting_deliv:
-            raw_rem = max(raw_rem, (max(18.0, delta_s * 0.42) + 20.0) if delta_s > 25 else 22.0)
-        live_rem = max(2, round(raw_rem))
-        long_overrun = delta_s > 42
-        old_half = max(2, (old_max - old_min) // 2)
-        h_low = max(old_half, round(live_rem * 0.22)) if long_overrun else old_half
-        h_high = max(old_half + 5, round(live_rem * 0.35)) if long_overrun else old_half
-        rem_min = max(1, live_rem - h_low)
-        rem_max = max(rem_min + 2, live_rem + h_high)
-        tot_pt = live_elap + live_rem
-        prev_pct = int(eta.get("progressPercent", 2) or 2)
-        live_pct = round((live_elap / max(1, tot_pt)) * 100)
-        if awaiting_deliv and live_pct > 56:
-            live_pct = min(68, 56 + round(12 * (1.0 - (2.718281828 ** (-(live_pct - 56) / 22.0)))))
-        max_cap = 68 if awaiting_deliv else (88 if long_overrun else 96)
-        live_pct = max(2, min(max_cap, live_pct))
-        if live_pct < prev_pct <= live_pct + 6 and prev_pct < max_cap:
-            live_pct = prev_pct
-        if long_overrun:
-            eta["confidence"] = "low" if delta_s > 48 else "medium"
-            eta["confidenceReason"] = "长思考生成中"
-        eta["heavyTailApplied"] = True
-        filled = max(0, min(16, round((live_pct / 100.0) * 16)))
-        eta.update({
-            "progressPercent": live_pct,
-            "progressBar": ("█" * filled) + ("░" * (16 - filled)),
-            "elapsedSec": live_elap,
-            "etaPointSec": live_rem,
-            "etaMinSec": rem_min,
-            "etaMaxSec": rem_max,
-            "totalPointSec": tot_pt,
-            "totalMinSec": live_elap + rem_min,
-            "totalMaxSec": live_elap + rem_max,
-        })
+
+def compute_unified_live_eta(state: dict, corpus: list[dict], state_path: Path | None = None) -> dict:
+    now = int(time.time() * 1000)
+    status = str(state.get("status", "completed"))
+    updated_at = int(state.get("updatedAtMs", now) or now)
+    in_flight = min(14_400_000, max(0, now - updated_at)) if updated_at > 0 else 0
+    live_active = int(state.get("activeElapsedMs", 0) or 0)
+
+    if status in ("running", "retrying", "background_running"):
+        live_active += in_flight
+        state["activeElapsedMs"] = live_active
+    elif status == "waiting_user":
+        state["userWaitElapsedMs"] = int(state.get("userWaitElapsedMs", 0) or 0) + in_flight
+
+    elap_sec = max(0, round(live_active / 1000.0))
+    is_done = status == "completed"
+    if state_path and state_path.exists():
+        ensure_frozen_checkpoints(state, corpus, elap_sec, is_done, now)
+
+    eta = evaluate_survival_eta(state, corpus, elap_sec)
+    init_pt = int(state.get("initialTotalPointSec", 0) or eta["totalPointSec"])
+    eta["initialTotalPointSec"] = init_pt
+    eta["initialTotalMinSec"] = int(state.get("initialTotalMinSec", 0) or eta["totalMinSec"])
+    eta["initialTotalMaxSec"] = int(state.get("initialTotalMaxSec", 0) or eta["totalMaxSec"])
+    eta["explicitTargetSec"] = int(state.get("explicitTargetSec", 0) or 0)
+    if has_explicit_steps(state):
+        steps = state.get("steps") or []
+        done_cnt = sum(1 for s in steps if isinstance(s, dict) and s.get("status") in ("done", "skipped"))
+        eta["doneSteps"] = done_cnt
+        eta["totalSteps"] = len(steps)
+        eta["stepProgressPercent"] = round((done_cnt * 100.0) / max(1, len(steps)))
+        eta["phaseLabel"] = "整场任务已完成" if is_done else f"步骤 {min(len(steps), done_cnt + 1)}/{len(steps)}"
+    else:
+        eta["phaseLabel"] = "整场任务已完成" if is_done else str(state.get("currentActivity", "执行中"))
+    state["eta"] = eta
     return state
 
 
 def build_task_title(st: dict, cid: str) -> str:
-    short_id = cid[:6] if cid else "task"
-    prompt = " ".join(
-        str(st.get("lastUserInput", ""))
-        .replace("<USER_REQUEST>", "")
-        .replace("</USER_REQUEST>", "")
-        .split()
-    )
+    prompt = " ".join(extract_user_request_only(str(st.get("lastUserInput", ""))).split())
     if prompt:
         return (prompt[:24] + "…") if len(prompt) > 24 else prompt
-    steps = st.get("steps") or []
-    if steps and isinstance(steps[0], dict) and not steps[0].get("isAutoStage", False):
-        t0 = str(steps[0].get("title", "")).strip()
-        if t0:
-            return (t0[:24] + "…") if len(t0) > 24 else t0
-    return f"会话 #{short_id}"
+    return f"会话 #{cid[:6]}"
 
 
-def build_concurrent_overview(data_dir: Path) -> tuple[list[dict], int]:
+def load_corpus_list(data_dir: Path) -> list[dict]:
+    doc = read_json_safe(data_dir / "history" / "survival_corpus.json")
+    m = doc.get("missions")
+    return m if isinstance(m, list) and m else bootstrap_corpus()
+
+
+def build_concurrent_overview(data_dir: Path, corpus: list[dict]) -> tuple[list[dict], int]:
     state_dir = data_dir / "state"
     if not state_dir.exists():
         return [], 0
     now = int(time.time() * 1000)
     files = sorted(
-        [f for f in state_dir.glob("*.json") if f.name != "_latest.json" and not f.name.endswith(".tmp")],
+        [f for f in state_dir.glob("*.json") if f.name != "_latest.json" and not f.name.endswith((".tmp", ".lock"))],
         key=lambda p: p.stat().st_mtime,
         reverse=True,
     )[:12]
     active_items, done_items = [], []
     for f in files:
-        try:
-            st = json.loads(f.read_text(encoding="utf-8"))
-            cid = str(st.get("conversationId") or f.stem)
-            status = str(st.get("status", "completed"))
-            updated_at = int(st.get("updatedAtMs", 0) or 0)
-            is_active = status in ("running", "retrying", "background_running") and (0 < (now - updated_at) <= 14_400_000)
-            if is_active:
-                st = interpolate_in_flight(st)
-            eta = st.get("eta") or {}
-            elap = int(eta.get("elapsedSec", round(int(st.get("activeElapsedMs", 0) or 0) / 1000.0)))
-            rem_pt = int(eta.get("etaPointSec", 0) or 0)
-            item = {
-                "conversationId": cid,
-                "shortId": cid[:6],
-                "title": build_task_title(st, cid),
-                "status": status,
-                "isActive": is_active,
-                "progressPercent": int(eta.get("progressPercent", 100 if status == "completed" else 0)),
-                "elapsedSec": elap,
-                "etaPointSec": rem_pt,
-                "etaMinSec": int(eta.get("etaMinSec", 0) or 0),
-                "etaMaxSec": int(eta.get("etaMaxSec", 0) or 0),
-                "totalPointSec": int(eta.get("totalPointSec", elap + rem_pt) or (elap + rem_pt)),
-                "phaseLabel": str(eta.get("phaseLabel", "")),
-                "modelName": str(st.get("modelName", "auto")),
-                "updatedAtMs": updated_at,
-            }
-            if is_active:
-                active_items.append(item)
-            elif len(done_items) < 4 and (0 < (now - updated_at) <= 86_400_000):
-                done_items.append(item)
-        except Exception:
+        st = read_json_safe(f)
+        if not st:
             continue
+        cid = str(st.get("conversationId") or f.stem)
+        detect_external_cancel_safe(st, cid, f)
+        status = str(st.get("status", "completed"))
+        updated_at = int(st.get("updatedAtMs", 0) or 0)
+        is_act = is_active_status(status) and (0 <= (now - updated_at) <= 14_400_000)
+        if is_act:
+            st = compute_unified_live_eta(st, corpus, None)
+        eta = st.get("eta") or {}
+        elap = int(eta.get("elapsedSec", round(int(st.get("activeElapsedMs", 0) or 0) / 1000.0)))
+        rem_pt = int(eta.get("etaPointSec", 0) or 0)
+        item = {
+            "conversationId": cid,
+            "shortId": cid[:6],
+            "title": build_task_title(st, cid),
+            "status": status,
+            "isActive": is_act,
+            "progressPercent": int(eta.get("progressPercent", 100 if status == "completed" else 0)),
+            "elapsedSec": elap,
+            "etaPointSec": rem_pt,
+            "etaMinSec": int(eta.get("etaMinSec", 0) or 0),
+            "etaMaxSec": int(eta.get("etaMaxSec", 0) or 0),
+            "totalPointSec": int(eta.get("totalPointSec", elap + rem_pt)),
+            "scopeExpanded": bool(eta.get("scopeExpanded", False)),
+            "phaseLabel": str(eta.get("phaseLabel", "")),
+            "modelName": str(st.get("modelName", "auto")),
+            "updatedAtMs": updated_at,
+        }
+        if is_act:
+            active_items.append(item)
+        elif len(done_items) < 4 and (0 <= (now - updated_at) <= 86_400_000):
+            done_items.append(item)
     return (active_items + done_items)[:8], len(active_items)
 
 
-def load_ml_summary(data_dir: Path) -> dict:
-    ml_path = data_dir / "history" / "ml_model.json"
-    if ml_path.exists():
-        try:
-            ml = json.loads(ml_path.read_text(encoding="utf-8"))
-            p_cnt = int(ml.get("promptSampleCount", 0) or 0)
-            return {
-                "enabled": p_cnt >= 5,
-                "algorithm": str(ml.get("algorithm", "Log-Bayesian Ridge RLS")),
-                "promptSampleCount": p_cnt,
-                "stepsSampleCount": int(ml.get("stepsSampleCount", 0) or 0),
-                "dynamicSampleCount": int(ml.get("dynamicSampleCount", 0) or 0),
-                "onlineUpdatesCount": int(ml.get("onlineUpdatesCount", 0) or 0),
-                "cvSummary": ml.get("cvSummary"),
-            }
-        except Exception:
-            pass
-    return {"enabled": False, "promptSampleCount": 0, "stepsSampleCount": 0, "dynamicSampleCount": 0, "onlineUpdatesCount": 0}
-
-
-def load_accuracy_ledger(data_dir: Path) -> dict:
-    ewma_path = data_dir / "history" / "ewma.json"
-    learned = 0
-    if ewma_path.exists():
-        try:
-            learned = len(json.loads(ewma_path.read_text(encoding="utf-8")))
-        except Exception:
-            pass
-    ledger_path = data_dir / "history" / "accuracy_log.jsonl"
-    rows = []
-    if ledger_path.exists():
-        try:
-            for line in ledger_path.read_text(encoding="utf-8").splitlines():
-                if line.strip():
-                    rows.append(json.loads(line))
-        except Exception:
-            pass
-    total = len(rows)
-    window = rows[-10:]
-    def calc_ratio_acc(row: dict) -> float:
-        im = float(row.get("initialMidSec", 0) or 0)
-        ac = float(row.get("actualTotalSec", 0) or 0)
-        if im > 0 and ac > 0:
-            return round((min(im, ac) / max(im, ac)) * 100.0, 1)
-        return 85.0
-
-    accs = [calc_ratio_acc(r) for r in window]
-    avg_acc = round(sum(accs) / len(accs), 1) if accs else 0.0
-    recent = []
-    for r in reversed(rows[-6:]):
-        cid = str(r.get("conversationId", ""))
-        acc = calc_ratio_acc(r)
-        recent.append({
-            "timestampMs": r.get("timestampMs", 0),
-            "conversationId": cid,
-            "shortId": cid[:6],
-            "taskTitle": str(r.get("taskTitle") or f"任务 #{cid[:6]}"),
-            "baselineSource": str(r.get("baselineSource", "unstructured")),
-            "initialMidSec": r.get("initialMidSec", 0),
-            "initialTotalMinSec": r.get("initialTotalMinSec", 0),
-            "initialTotalMaxSec": r.get("initialTotalMaxSec", 0),
-            "actualTotalSec": r.get("actualTotalSec", 0),
-            "accuracyPct": acc,
-            "withinRange": bool(r.get("withinBaselineRange", False)),
-            "modelName": str(r.get("modelName", "auto")),
-        })
-    return {"totalSamples": total, "learnedBuckets": learned, "avgAccuracyPct": avg_acc, "recent": recent}
-
-
-def load_state(data_dir: Path, requested: str, concurrent: list[dict]) -> dict:
+def load_state(data_dir: Path, requested: str, concurrent: list[dict], corpus: list[dict]) -> dict:
     cid = resolve_conv_id(data_dir, requested)
     if not requested and concurrent:
         latest_active = any(t.get("conversationId") == cid and t.get("isActive") for t in concurrent)
@@ -263,25 +219,17 @@ def load_state(data_dir: Path, requested: str, concurrent: list[dict]) -> dict:
         if not latest_active and first_active:
             cid = first_active
     p = data_dir / "state" / f"{cid}.json"
-    if p.exists():
-        try:
-            return interpolate_in_flight(json.loads(p.read_text(encoding="utf-8")))
-        except Exception:
-            pass
+    st = read_json_safe(p)
+    if st:
+        detect_external_cancel_safe(st, cid, p)
+        return compute_unified_live_eta(st, corpus, p)
     return {
         "conversationId": cid,
-        "status": "running",
+        "status": "completed",
         "activeElapsedMs": 0,
         "modelName": "auto",
         "currentActivity": "等待新任务开始",
-        "eta": {
-            "progressPercent": 0,
-            "etaMinSec": 0,
-            "etaMaxSec": 0,
-            "confidence": "medium",
-            "phaseLabel": "空闲 / 等待首个步骤",
-            "progressBar": "░░░░░░░░░░░░░░░░",
-        },
+        "eta": {"progressPercent": 0, "etaPointSec": 0, "etaMinSec": 0, "etaMaxSec": 0, "confidence": "medium", "phaseLabel": "空闲"},
         "steps": [],
         "pluginBreakdownMs": {},
     }
@@ -292,23 +240,18 @@ def handle_request(method: str, params: dict, plugin_root: Path, data_dir: Path)
         return {
             "protocolVersion": "2025-03-26",
             "capabilities": {"tools": {}, "resources": {}},
-            "serverInfo": {"name": "antigravity-task-eta", "version": "0.4.0"},
+            "serverInfo": {"name": "antigravity-task-eta", "version": ENGINE_VERSION},
         }
-    if method == "ping":
+    if method in ("ping", "logging/setLevel"):
         return {}
     if method == "resources/list":
         return {
-            "resources": [
-                {
-                    "uri": APP_URI,
-                    "name": "Task ETA & Progress Bar Dashboard",
-                    "mimeType": "text/html;profile=mcp-app",
-                    "_meta": {
-                        "ui": {"prefersBorder": False},
-                        "com.google.antigravity/ui": {"scrollable": False},
-                    },
-                }
-            ]
+            "resources": [{
+                "uri": APP_URI,
+                "name": "Task ETA 2.0 Progress Bar Dashboard",
+                "mimeType": "text/html;profile=mcp-app",
+                "_meta": {"ui": {"prefersBorder": False}, "com.google.antigravity/ui": {"scrollable": False}},
+            }]
         }
     if method == "resources/read":
         html_path = plugin_root / "src" / "ui" / "app.html"
@@ -320,42 +263,27 @@ def handle_request(method: str, params: dict, plugin_root: Path, data_dir: Path)
                 {
                     "name": "open_task_eta",
                     "title": "Task ETA Progress Bar",
-                    "description": "Opens the interactive Task ETA & Progress Bar widget showing live completion percentage, remaining time (P50-P80), step waterfall, and cross-plugin latency breakdown.",
+                    "description": "Opens the Task ETA 2.0 Progress Bar widget.",
                     "inputSchema": {"type": "object", "properties": {"conversationId": {"type": "string"}}},
                     "_meta": {
                         "ui": {"resourceUri": APP_URI, "visibility": ["model", "app"]},
-                        "com.google.antigravity/ui": {
-                            "entrypoints": [
-                                {"type": "aux_pane", "title": "Task ETA"},
-                                {"type": "global", "title": "Task ETA"},
-                            ]
-                        },
+                        "com.google.antigravity/ui": {"entrypoints": [{"type": "aux_pane", "title": "Task ETA"}, {"type": "global", "title": "Task ETA"}]},
                     },
                 },
                 {
                     "name": "eta_get_live_state",
                     "title": "Get Live Task ETA State",
-                    "description": "Returns live task progress bar metrics, remaining time estimate, concurrent running tasks, and plugin/tool latency breakdown.",
-                    "inputSchema": {
-                        "type": "object",
-                        "properties": {
-                            "conversationId": {"type": "string"},
-                            "clientUiVersion": {"type": "string"},
-                        },
-                    },
+                    "description": "Returns unified server-computed live task progress and conditional survival ETA.",
+                    "inputSchema": {"type": "object", "properties": {"conversationId": {"type": "string"}, "clientUiVersion": {"type": "string"}}},
                     "_meta": {"ui": {"visibility": ["model", "app"]}},
                 },
                 {
                     "name": "eta_report_progress",
                     "title": "Report External Sub-Step Progress",
-                    "description": "Open interoperability endpoint allowing external workflows, long-running scripts, or partner plugins to push exact sub-step progress (0-100%) into the Task ETA progress bar.",
+                    "description": "External sub-step progress endpoint.",
                     "inputSchema": {
                         "type": "object",
-                        "properties": {
-                            "conversationId": {"type": "string"},
-                            "percent": {"type": "integer", "minimum": 0, "maximum": 100},
-                            "label": {"type": "string"},
-                        },
+                        "properties": {"conversationId": {"type": "string"}, "percent": {"type": "integer"}, "label": {"type": "string"}},
                         "required": ["percent", "label"],
                     },
                 },
@@ -365,12 +293,16 @@ def handle_request(method: str, params: dict, plugin_root: Path, data_dir: Path)
         name = str((params or {}).get("name", ""))
         args = (params or {}).get("arguments") or {}
         if name in ("open_task_eta", "eta_get_live_state"):
-            concurrent, active_cnt = build_concurrent_overview(data_dir)
-            st = load_state(data_dir, str(args.get("conversationId", "")), concurrent)
+            corpus = load_corpus_list(data_dir)
+            concurrent, active_cnt = build_concurrent_overview(data_dir, corpus)
+            st = load_state(data_dir, str(args.get("conversationId", "")), concurrent, corpus)
+            st["_serverSeq"] = next_server_seq()
+            st["_engineVersion"] = ENGINE_VERSION
             st["_concurrentTasks"] = concurrent
             st["_activeTaskCount"] = active_cnt
-            st["_accuracyLedger"] = load_accuracy_ledger(data_dir)
-            st["_mlSummary"] = load_ml_summary(data_dir)
+            real_cnt = sum(1 for r in corpus if not r.get("isBootstrap") and not r.get("ambiguousIdle"))
+            st["_mlSummary"] = {"enabled": True, "engineVersion": ENGINE_VERSION, "algorithm": "Empirical Conditional Survival Quantiles (P10–P50–P90)", "corpusSampleCount": real_cnt, "promptSampleCount": real_cnt}
+            st["_accuracyLedger"] = {"totalV2Missions": 0, "learnedBuckets": 0, "recent": []}
             html_path = plugin_root / "src" / "ui" / "app.html"
             if html_path.exists():
                 disk_ver = str(html_path.stat().st_mtime_ns)
@@ -379,26 +311,25 @@ def handle_request(method: str, params: dict, plugin_root: Path, data_dir: Path)
                 if client_ver and client_ver != disk_ver:
                     st["_hotReloadHtml"] = html_path.read_text(encoding="utf-8")
             eta = st.get("eta", {})
-            summary = f"Progress: [{eta.get('progressBar', '')}] {eta.get('progressPercent', 0)}% | ETA: ~{eta.get('etaMinSec', 0)}s - {eta.get('etaMaxSec', 0)}s"
+            summary = f"Task ETA 2.0: [{eta.get('progressBar', '')}] {eta.get('progressPercent', 0)}% | Remaining P50: ~{eta.get('etaPointSec', 0)}s"
             return {"content": [{"type": "text", "text": summary}], "structuredContent": st}
         if name == "eta_report_progress":
             cid = resolve_conv_id(data_dir, str(args.get("conversationId", "")))
             pct = max(0, min(100, int(args.get("percent", 50))))
             label = str(args.get("label", "External progress"))
-            ext_dir = data_dir / "external_progress"
-            ext_dir.mkdir(parents=True, exist_ok=True)
-            (ext_dir / f"{cid}.json").write_text(
-                json.dumps({"percent": pct, "label": label, "updatedAtMs": int(time.time() * 1000)}, ensure_ascii=False),
-                encoding="utf-8",
-            )
+            write_json_atomic(data_dir / "external_progress" / f"{cid}.json", {"percent": pct, "label": label, "updatedAtMs": int(time.time() * 1000)})
             return {"content": [{"type": "text", "text": f"Updated external sub-step progress to {pct}% ({label})."}]}
     raise KeyError(f"Method not found: {method}")
 
 
 def main() -> int:
     plugin_root, data_dir = parse_cli_args(sys.argv[1:])
-    for line in sys.stdin:
-        if not line.strip():
+    while True:
+        raw_line = sys.stdin.buffer.readline()
+        if not raw_line:
+            break
+        line = raw_line.decode("utf-8-sig", errors="replace").strip().strip("\ufeff")
+        if not line:
             continue
         try:
             req = json.loads(line)
@@ -412,8 +343,8 @@ def main() -> int:
             out = {"jsonrpc": "2.0", "id": req_id, "result": res}
         except Exception as exc:
             out = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": str(exc)}}
-        sys.stdout.write(json.dumps(out, ensure_ascii=False) + "\n")
-        sys.stdout.flush()
+        sys.stdout.buffer.write((json.dumps(out, ensure_ascii=False) + "\n").encode("utf-8"))
+        sys.stdout.buffer.flush()
     return 0
 
 

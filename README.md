@@ -5,144 +5,65 @@
 <h1 align="center">antigravity-task-eta</h1>
 
 <p align="center">
-  <strong>Google Antigravity 实时任务进度条、多任务并发监控与在线监督学习（ETA）估算插件</strong><br/>
-  三阶段贝叶斯岭回归 (RLS) + 保形区间 · 1Hz Softplus 平滑曲线 · 多会话并发实时看板 · 零 Token 对话流进度条
+  <strong>Google Antigravity 零打扰实时任务进度条、多任务并发监控与条件生存分位数（ETA）估算插件</strong><br/>
+  V2.0 条件生存分位数 (P50 倒计时 + P10–P90 区间) · 方案 A 诚实时间占比 · 不可覆盖检查点快照 · 100% 零打扰被动观测
 </p>
 
 <p align="center">
   <a href="./README.md"><strong>🇨🇳 简体中文</strong></a> ·
   <a href="./README.en.md"><strong>🇺🇸 English</strong></a> ·
-  <a href="./reports/SUPERVISED_ML_REPORT.md"><strong>🧠 监督学习 5 折回测报告 (v0.4.0)</strong></a> ·
-  <a href="./reports/REALTIME_TEST_REPORT.md"><strong>📊 1Hz 物理墙钟实测报告</strong></a>
+  <a href="./reports/TASK_ETA_V2_EVALUATION_REPORT.md"><strong>📊 V2.0 时序留出集与 P0 隔离评测报告</strong></a> ·
+  <a href="./docs/TASK_ETA_V2_IMPLEMENTATION_PLAN.md"><strong>📐 V2.0 架构设计文档</strong></a>
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.4.0-38bdf8?style=flat-square" alt="Version 0.4.0" />
+  <img src="https://img.shields.io/badge/version-2.0.0-38bdf8?style=flat-square" alt="Version 2.0.0" />
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-34d399?style=flat-square" alt="Platform" />
-  <img src="https://img.shields.io/badge/token%20overhead-0%20tokens-a78bfa?style=flat-square" alt="Zero Token" />
+  <img src="https://img.shields.io/badge/agent%20intrusion-0%20tokens%20%2F%200%20prompts-a78bfa?style=flat-square" alt="Zero Intrusion" />
   <img src="https://img.shields.io/badge/license-MIT-fbbf24?style=flat-square" alt="MIT License" />
 </p>
 
 ---
 
-## ✨ 核心特性（`v0.4.0`）
+## ✨ Task ETA 2.0 核心架构升级
 
-### 0. 零外部依赖在线监督学习引擎（Log-Space Bayesian Huber-Ridge + RLS + Conformal）
-- **三阶段联合监督回归（无需安装 Python / PyTorch / scikit-learn，原生 C# `<0.15ms` 推理与增量矩阵更新）**：
-  - **Model A（`t=0s` 初始指令与上下文回归）**：联合建模工作区 EWMA 锚点、Prompt 长度、多模态附件、长会话上下文深度、本会话耗时惯性 `convEwmaSec`、模型档位、短确认指令（如“开始/继续”）、纯问答与文档/代码/重负载特征。
-  - **Model B（`update_steps` 结构化步骤组合回归）**：按 5 类步骤结构占比与领域特征动态校准各步预计耗时，解决轻量文档/PDF 生成被重度代码编译高估的问题。
-  - **Model C（执行中途动态剩余时间回归）**：基于实时工具调用密度、长尾已运行风险比、“代码已改待验证 vs 验证已过收尾”状态实时修正剩余耗时。在 558 场真实任务（1,757 个中途检查点）的 Group-5-Fold 交叉验证中，**中途动态剩余中位误差降低 `30.3%`（`110.1s → 76.7s`），规划后总耗时中位误差降低 `13.5%`**。
-- **一键本机历史会话离线预训练 + 每次完成自动在线 RLS 更新**：支持运行 `scripts/train-supervised-model.ps1` 在 `<1s` 内从本机历史 `transcript.jsonl` 完成个性化预训练，并在侧边栏实时展示当前任务的 **耗时特征归因**。
+### 1. 100% 零打扰纯被动事实采集（Fact-Only Lifecycle Hooks）
+- **零 Prompt / 零消息注入**：默认不向模型注入任何提示词或聊天 Markdown（`PreInvocation` 默认返回 `{}`），不要求 AI 为估时补步骤或调工具，100% 不干扰 Agent 自主推理。
+- **精确任务计时单位与代次隔离（`conversationId` + `missionGeneration` + `userStepIndex`）**：
+  - 区分 **活跃执行时间（`activeElapsedMs`）**、**后台等待（`backgroundElapsedMs`）**、**人工确认暂停（`userWaitElapsedMs`，如 `ask_question` 期间完全冻结计时器）** 与 **请求到交付总墙钟（`wallClockMs`）**；
+  - 彻底消除 `NotificationTimeoutSeconds` 伪目标污染（修复跨场遗留步骤叠加导致的 8.2 小时误报）、区分 **媒体描述时长**（`“分析一段 15 分钟的视频”` → `0s` 目标）与 **显式持续运行时长**（`“持续监控 15 分钟”` → `900s` 目标），支持任务完成后重复发送同句指令重置及取消后立即重启的代次核验。
+- **跨进程互斥锁与原子文件替换**：全链路 `Mutex` / `msvcrt` / `fcntl` 保护整个读-改-写临界区，使用 `<pid>.<guid>.tmp` + `File.Replace` / `os.replace` 原子落盘，并以 512 KiB 字节偏移完整行扫描 `transcript.jsonl`（安全解析 `> 35 KB` 超长单行）。
 
-### 1. 多任务并发实时监控与零闪烁切换（Multi-Task Concurrent Monitor）
-- **并行进度同屏可见**：同时开启多个对话窗口或后台子代理任务时，侧边栏顶部自动展开 **⚡ 多任务并发监控** 卡片，以 **1Hz（每秒）** 同步刷新所有并行任务的迷你进度条、已用时间与预计剩余耗时。
-- **黏性防闪烁跟随 + 一键锁定切换**：内置 `stickyActiveConvId` 黏性活跃焦点与手动点击锁定（`📌 已锁定`），彻底解决多任务交替触发 Hook 导致单面板来回闪烁跳变的问题；当某个任务率先完成时，自动无缝切换至仍在运行中的并发任务。
+### 2. 服务端唯一条件生存分位数引擎（Empirical Conditional Survival Quantiles）
+- **单一事实源计算（Collector 仅记事实 → Server 统一计算 → UI 纯展示）**：
+  - 在本机无泄漏历史轨迹样本库 `survival_corpus.json` 中动态筛选 **当前时刻仍在运行的存活集合** $\mathcal{R}(t) = \{i : T_i > t\}$（每场历史任务在同一检查点最多贡献一次）；
+  - 按模型档位、首轮意图、当前输入实际引用的附件以及 $t \ge 15\text{s}$ 因果行为证据（已启动/完成业务工具数、报错重试、编辑验证、本轮静默时长、声明步骤进度）加权计算剩余耗时 **`P50` 中位数倒计时** 与 **`P10–P90` 候选区间**，有效样本不足时平滑回退至宽分组，超历史极值时自动降级为低置信度 Pareto 重尾延续估计。
+- **并行子代理关键路径聚合**：通过 `rootConversationId` 与 `toolCall.id` 关联活跃子分支，按 $\max(\text{主线剩余}, \max_j \text{分支剩余}_j + 20\text{s})$ 聚合关键路径（自动排除常驻脱离主线的服务）。
 
-### 2. 四层交互式 MCP App 侧边栏 + 零 Token 对话内联进度条
-- **第一层 · 多任务并发监控栏**：并行任务实时列表与一键会话切换。
-- **第二层 · 整场任务全局总览**：流光动态主进度条 + 三栏核心指标（`整场预计总耗时` 紧凑 `±5%~9%` 区间 vs 初始基线、`整场累计已耗时` 前后台拆解、`整场预计总剩余` 与置信度/速度系数）。
-- **第三层 · 各阶段局部耗时与子阶段拆解**：显示每一步内的 `LLM 推理 / 文件工具 / 终端命令 / 插件协同` 彩色耗时占比条与重试次数。
-- **第四层 · 跨插件累计耗时热力条 + 🎯 历史预测准确率自学习账本**：可折叠展示近期已完成任务的 `初始预计 vs 实测总耗时`、对称比率准确率 $\frac{\min(\hat{T}, T)}{\max(\hat{T}, T)} \times 100\%$ 以及本机已自学习的 EWMA 基线数量。
-- **对话内嵌零 Token 里程碑进度条**：基于 `PreInvocation` 的 `metadata.user_markdown` 机制，在阶段切换时向聊天流注入单行进度概览（`systemMessage: ""`，**0 Token 消耗、不污染模型上下文**）。
-
-### 3. 1Hz Softplus 连续估算引擎与三原型分离
-- **三类任务原型独立基线（3-Archetype Separation）**：自动识别无显式步骤清单的任务类型并隔离 EWMA 历史桶，杜绝重度编码长任务污染轻量问答：
-  - `qa_plan`（纯内部思考与方案规划）：自动生成 **2 阶段（`2/2`）** 紧凑预期；
-  - `inspect_audit`（只读代码检索与分析）：自动生成 **3 阶段（`3/3`）**；
-  - `code_build`（代码编辑、编译测试与部署）或显式 `update_steps`：按步骤语义类别（`research` / `coding` / `verification` / `deployment`）与会话速度系数 $v_{\text{session}}$ 动态加权。
-- **连续可导 Softplus 剩余时间曲线 & 单调棘轮保护**：
-  $$\hat{R}(t) = \frac{(M - t) + \sqrt{(M - t)^2 + 4\tau^2}}{2} + \text{overrun\_tail}(t)$$
-  消除传统分段估算在 $t = M$ 临界点的“剩余时间突跳”，并在编译报错重试期间平滑驻留进度百分比（显示黄色 `⚠️ 错误修复重试修正中` 并扩容剩余余量，绝不出现进度条大幅倒退）。
-- **显式长任务目标时长识别**：自动从用户提示词（如 `“压测一个小时”`、`“跑30分钟”`）、`run_command`（`NotificationTimeoutSeconds` / `-DurationMinutes`）及 `schedule` Cron 参数中提取目标总时长锚定基线。
-- **双路径手动停止即时零漂移冻结**：同时覆盖 `Stop` 钩子 `USER_CANCELED`（免疫空闲 `browser` 子代理导致的 `fullyIdle: false` 假后台状态）与 LLM 流式思考中途强停（非阻塞检测 `transcript.jsonl` 末尾 `"status":"CANCELED"`），1 秒内立即冻结计时器。
-- **UI 无感自动热更新**：内置 `_uiVersion` / `_hotReloadHtml` 检测，升级插件代码后已打开的侧边栏面板 1 秒内自动原地热刷新。
-
----
-
-## 📊 实测准确率与基准验证
-
-完整测试方案与逐秒采样轨迹详见：
-- [1Hz 物理墙钟实测与曲线校准报告 (`reports/REALTIME_TEST_REPORT.md`)](reports/REALTIME_TEST_REPORT.md)
-- [50 分钟跨轮真实会话计时审计 (`reports/real-conversation-calibration.md`)](reports/real-conversation-calibration.md)
-- [1 小时 22,202 事件高并发浸泡压测报告 (`reports/stress-test-latest.md`)](reports/stress-test-latest.md)
-
-| 实测场景 | 核心指标 | 校准前 | `v0.2.5 / v0.3.0` 实测 | 结果 |
-| :--- | :--- | :---: | :---: | :---: |
-| **16s 纯内部思考规划**（0 中间钩子，1Hz 采样） | 显示进度 vs 物理 $t/T$ 对角线 `RMSE` | `39.76%` | **`1.88%`** | ✅ 极优 |
-| **16s 纯内部思考规划** | 中点预计总耗时 vs 真实 `16.2s` | `58s` (`258%` 误差) | **`16s` (`15s–17s`，误差 `1.2%`)** | ✅ 极优 |
-| **26s 四步开发 + 步骤超时 + 编译报错重试** | 显示进度 vs 物理 $t/T$ 对角线 `RMSE` | `20.56%` | **`4.04%`** | ✅ 优秀 |
-| **26s 四步开发 + 编译报错重试** | 报错期间进度百分比倒退次数 | `1 次` (`60%→36%`) | **`0 次` (`65%→66%→67%→79%`)** | ✅ 零倒退 |
-| **手动点击红色停止按钮**（`Stop` 钩子 + 流中断双路径） | 停止后连续 4 秒监控计时器漂移 | `+4s`（持续跳秒） | **`0s`（立即冻结为 `canceled`）** | ✅ 零漂移 |
-| **3 会话并行运行测试** | 同屏实时推进 + 完成自动切活跃任务 | 仅单任务来回闪烁 | **`3/3` 同屏 1Hz 推进 + 零闪烁** | ✅ 通过 |
-
----
-
-## 🏗️ 系统架构
-
-```mermaid
-flowchart LR
-  subgraph AGY["Antigravity Runtime (Multi-Session)"]
-    LoopA["Session A / Main Agent"]
-    LoopB["Session B / Parallel Task"]
-    ChatUI["Chat Stream (Zero-Token user_markdown)"]
-    PaneUI["Side Pane MCP App (ui://task-eta/app.html)"]
-  end
-
-  subgraph Plugin["task-eta v0.3.0"]
-    Hooks["hooks.json (6 Lifecycle Events)"]
-    Collector["Native C# / Python Collector"]
-    Store[("${PLUGIN_DATA}<br/>state/*.json + ewma.json + accuracy_log.jsonl")]
-    McpSrv["eta-mcp-server<br/>(1Hz Softplus Interpolation + Multi-Task Aggregator)"]
-    Priors["profiles/plugin-priors.json"]
-  end
-
-  LoopA & LoopB -->|"stdin JSON"| Hooks --> Collector
-  Priors --> Collector
-  Collector -->|"atomic write"| Store
-  Collector -->|"milestone user_markdown"| ChatUI
-  Store --> McpSrv
-  McpSrv <-->|"SEP-1865 postMessage (1s live poll + hot-reload)"| PaneUI
-```
-
----
-
-## 🤝 主流 Antigravity 插件无缝对接
-
-详细对接规范请参阅 [docs/PLUGIN_ECOSYSTEM_INTEGRATION.md](docs/PLUGIN_ECOSYSTEM_INTEGRATION.md)：
-
-- **纯旁路零侵入 Hook**：绝不篡改 `PreToolUse` / `PostToolUse` 参数或返回值，与 GemCAD、Netlify、Vercel、Cloudflare、Supabase、Chrome DevTools、Context7 等所有插件零冲突链式共存。
-- **侧边栏礼让（`aux_pane` Coexistence）**：不强制抢占侧边栏焦点，避免顶掉 `CAD Viewport` 或浏览器预览；可随时在右上角 `... -> Plugins > Task ETA` 或聊天框发送“打开 Task ETA 面板”呼出。
-- **开放外部子进度协议**：第三方长脚本或插件可调用 `eta_report_progress(percent, label)` 实时注入精确子步骤进度。
+### 3. 方案 A 诚实时间占比进度条与范围扩容提示
+- **严格时间比例进度条**：运行中严格显示 $\text{round}\left(\frac{\text{elapsed}}{\text{elapsed} + \text{remaining}_{P50}} \times 100\%\right) \in [1\%, 99\%]$，**仅在确认正常交付（`completed`）时到达 `100%`**；等待人工确认、手动取消、异常终止时独立冻结显示。
+- **诚实重估标识**：当运行中途发现错误重试或排查范围扩大、总预计耗时显著上调时，前端不伪造卡在 `94%` 的假单调棘轮，而是诚实按最新剩余时长重算百分比，并醒目标注 **`🔄 新增排查范围，已重新估时`**，同时独立并列展示结构化 **`步骤 X/Y`**。
+- **不可覆盖检查点快照账本**：在 `0s / 15s / 30s / 45s / 90s` 与 `first_tool` 自动冻结当时的预测快照（提前完成任务单独标记 `completed_early`，无中间 Hook 时基于因果事件严格无未来泄漏回放），支持真实等待决策质量评估。
 
 ---
 
 ## 🚀 快速安装与验证
 
-### 方式一：Antigravity CLI 安装
-```bash
-agy plugin install https://github.com/sanshibro/antigravity-task-eta
+### 本地一键编译与全局热更新安装（Windows PowerShell，零外部依赖）
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-global.ps1
 ```
 
-### 方式二：本地一键编译与全局安装（Windows PowerShell，零外部依赖）
-无需预先安装 Python 或 Node.js，脚本会自动调用 Windows 内置 `.NET Framework csc.exe` 编译原生二进制（Hook 耗时 `~60ms`）并安装至 `%USERPROFILE%\.gemini\config\plugins\task-eta`：
-
+### 运行 V2.0 自动化验证与时序评测套件
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\install-global.ps1
-```
+# 1. C# 与 Python 双栈 P0 任务边界、超时去污染、并发锁与检查点快照一致性测试 (54 项断言)
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-p0-isolation.ps1
 
-### 运行完整自动化回归套件
-```powershell
-# 1. 基础冒烟测试
-powershell -ExecutionPolicy Bypass -File .\scripts\test-smoke.ps1
+# 2. 基础零打扰冒烟测试
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-smoke.ps1
 
-# 2. 多任务并发推进与历史准确率账本验证
-powershell -ExecutionPolicy Bypass -File .\scripts\test-multitask-and-ledger.ps1
-
-# 3. 本机历史真实会话 5 折交叉验证与监督学习预训练 (<1s)
-powershell -ExecutionPolicy Bypass -File .\scripts\train-supervised-model.ps1
-
-# 4. 四大场景 1Hz 物理墙钟曲线实测 (~58s)
-powershell -ExecutionPolicy Bypass -File .\scripts\realtime-curve-benchmark.ps1
+# 3. 提取本机无泄漏存活样本库并运行 P1 时序留出集 + 会话隔离等待决策评测
+.\bin\eta-collector.exe --eval-v2 --out-report .\scratch_eval.json
 ```
 
 ---
@@ -151,39 +72,22 @@ powershell -ExecutionPolicy Bypass -File .\scripts\realtime-curve-benchmark.ps1
 
 ```text
 antigravity-task-eta/
-├── plugin.json                              # Antigravity 插件清单 (v0.3.0)
-├── hooks.json                               # 6 大生命周期事件采集配置
+├── plugin.json                              # Antigravity 插件清单 (v2.0.0)
+├── hooks.json                               # 6 大生命周期被动事实采集配置
 ├── mcp_config.json                          # 本地 Stdio MCP Server 与 MCP App 注册
-├── eta-collector / eta-collector.cmd        # 跨平台极速 Hook 启动器
-├── eta-mcp-server / eta-mcp-server.cmd      # 跨平台 MCP Server 启动器
-├── assets/logo.svg                          # 适配深浅色主题的矢量图标
-├── profiles/plugin-priors.json              # 内置工具与主流插件耗时先验表
-├── rules/AGENTS.md                          # 轻量级多步任务步骤锚定规则
-├── skills/task-eta/SKILL.md                 # 按需激活的进度看板与校准技能
+├── rules/AGENTS.md                          # 零打扰被动观测与侧边栏礼让规则
+├── skills/task-eta/SKILL.md                 # 用户显式查询 ETA / 打开面板技能说明
 ├── src/
-│   ├── collector/Collector.cs & collector.py        # 双平台生命周期采集与 Softplus 估算引擎
-│   ├── server/EtaMcpServer.cs & eta_mcp_server.py   # 1Hz 实时插值、多任务聚合与热更新 MCP 服务
-│   └── ui/app.html                                  # 四层响应式侧边栏看板 (含并发切换与准确率账本)
+│   ├── shared/EtaCore.cs                    # 跨进程原子存储、512KiB 日志尾读取、条件生存分位数核心引擎
+│   ├── shared/CorpusExtractor.cs            # 无泄漏历史轨迹提取器与时序留出集/会话隔离评测器
+│   ├── collector/Collector.cs & collector.py# C# / Python 语义一致的纯事实生命周期采集器
+│   ├── server/EtaMcpServer.cs & .py         # 服务端唯一估算聚合器与热重载宿主
+│   └── ui/app.html                          # 方案 A 纯展示侧边栏面板 (含过期序号拒绝与重估提示)
 ├── scripts/
-│   ├── build-windows.ps1                    # Windows 零依赖原生编译脚本
-│   ├── install-global.ps1                   # 全局插件目录热更新安装脚本
-│   ├── test-smoke.ps1                       # 端到端冒烟测试
-│   ├── test-multitask-and-ledger.ps1        # 多任务并发与准确率账本自动化测试
-│   ├── realtime-curve-benchmark.ps1         # 1Hz 物理墙钟四场景曲线基准测试
-│   └── stress-test.ps1                      # 高并发长时间浸泡压测脚本
-├── reports/
-│   ├── REALTIME_TEST_REPORT.md              # 1Hz 曲线校准与停止冻结实测报告
-│   ├── realtime-curves.json                 # 1Hz 逐秒原始采样轨迹数据
-│   ├── real-conversation-calibration.md     # 50 分钟跨轮真实会话计时校准报告
-│   └── stress-test-latest.md                # 1 小时 22,202 事件压测报告
-└── docs/
-    ├── DEVELOPMENT_PLAN.md                  # 架构与算法设计文档
-    ├── PLUGIN_ECOSYSTEM_INTEGRATION.md      # 主流开源插件生态对接矩阵
-    └── STRESS_TEST_GUIDE.md                 # 压测与真实会话校准指南
+│   ├── build-windows.ps1                    # 原生二进制一键编译脚本
+│   ├── install-global.ps1                   # 全局热更新安装脚本
+│   ├── test-p0-isolation.ps1                # C# & Python 双栈 P0 隔离与并发压测脚本
+│   └── test-smoke.ps1                       # 零打扰冒烟验证脚本
+└── reports/
+    └── TASK_ETA_V2_EVALUATION_REPORT.md     # V2.0 P0/P1 完整评测报告
 ```
-
----
-
-## 📄 开源协议
-
-本项目基于 [MIT License](LICENSE) 开源，欢迎提交 Issue 与 PR！

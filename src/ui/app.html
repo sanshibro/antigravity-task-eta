@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Antigravity Task ETA &amp; Progress Bar</title>
+  <title>Antigravity Task ETA 2.0 &amp; Progress Bar</title>
   <style>
     :root {
       --bg-primary: var(--color-background-primary, #0f172a);
@@ -16,6 +16,7 @@
       --accent-emerald: #34d399;
       --accent-amber: #fbbf24;
       --accent-purple: #a78bfa;
+      --accent-rose: #fb7185;
       --font: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
     }
 
@@ -52,19 +53,31 @@
     .mission-title-wrap {
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: 7px;
       min-width: 0;
+      flex-wrap: wrap;
     }
 
     .tier-tag {
       font-size: 11px;
       font-weight: 700;
-      letter-spacing: 0.04em;
+      letter-spacing: 0.03em;
       padding: 2px 7px;
       border-radius: 5px;
       background: rgba(56, 189, 248, 0.16);
       color: var(--accent-blue);
       flex-shrink: 0;
+    }
+
+    .step-pill {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(167, 139, 250, 0.15);
+      color: var(--accent-purple);
+      border: 1px solid rgba(167, 139, 250, 0.32);
+      font-variant-numeric: tabular-nums;
     }
 
     .status-badge {
@@ -84,6 +97,16 @@
       color: var(--accent-amber);
       border-color: rgba(251, 191, 36, 0.35);
     }
+    .status-badge.paused {
+      background: rgba(167, 139, 250, 0.14);
+      color: var(--accent-purple);
+      border-color: rgba(167, 139, 250, 0.35);
+    }
+    .status-badge.stopped {
+      background: rgba(251, 113, 133, 0.14);
+      color: var(--accent-rose);
+      border-color: rgba(251, 113, 133, 0.35);
+    }
     .status-badge.completed {
       background: rgba(52, 211, 153, 0.14);
       color: var(--accent-emerald);
@@ -97,7 +120,11 @@
       background: currentColor;
       animation: pulse 1.8s infinite ease-in-out;
     }
-    .status-badge.completed .status-dot { animation: none; }
+    .status-badge.completed .status-dot,
+    .status-badge.paused .status-dot,
+    .status-badge.stopped .status-dot {
+      animation: none;
+    }
 
     @keyframes pulse {
       0%, 100% { opacity: 1; transform: scale(1); }
@@ -105,13 +132,13 @@
     }
 
     .big-pct {
-      font-size: 20px;
+      font-size: 21px;
       font-weight: 800;
       font-variant-numeric: tabular-nums;
       color: var(--text-primary);
+      flex-shrink: 0;
     }
 
-    /* Main Total Progress Bar */
     .progress-track {
       width: 100%;
       height: 16px;
@@ -119,18 +146,24 @@
       border-radius: 999px;
       overflow: hidden;
       position: relative;
-      margin: 8px 0 12px 0;
+      margin: 8px 0 10px 0;
     }
 
     .progress-fill {
       height: 100%;
       border-radius: 999px;
       background: linear-gradient(90deg, var(--accent-blue), var(--accent-emerald));
-      transition: width 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+      transition: width 0.45s cubic-bezier(0.22, 1, 0.36, 1);
       position: relative;
     }
     .progress-fill.retrying {
       background: linear-gradient(90deg, #f59e0b, #fbbf24);
+    }
+    .progress-fill.paused {
+      background: linear-gradient(90deg, #818cf8, #a78bfa);
+    }
+    .progress-fill.stopped {
+      background: #64748b;
     }
     .progress-fill::after {
       content: "";
@@ -139,14 +172,33 @@
       background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.26) 50%, transparent 100%);
       animation: shimmer 2s infinite;
     }
-    .progress-fill.completed::after { display: none; }
+    .progress-fill.completed::after,
+    .progress-fill.paused::after,
+    .progress-fill.stopped::after {
+      display: none;
+    }
 
     @keyframes shimmer {
       0% { transform: translateX(-100%); }
       100% { transform: translateX(100%); }
     }
 
-    /* 3-Column Mission Summary KPI Grid */
+    /* Option A Scope-Expansion Honest Re-Estimation Banner */
+    .scope-reest-banner {
+      margin: 0 0 10px 0;
+      padding: 6px 10px;
+      border-radius: 8px;
+      background: rgba(251, 191, 36, 0.12);
+      border: 1px solid rgba(251, 191, 36, 0.36);
+      color: var(--accent-amber);
+      font-size: 11.5px;
+      font-weight: 600;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+
     .kpi-grid {
       display: grid;
       grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -206,7 +258,6 @@
       font-variant-numeric: tabular-nums;
     }
 
-    /* Per-Stage Local Breakdown */
     .active-stage-banner {
       padding: 7px 10px;
       border-radius: 8px;
@@ -268,7 +319,6 @@
       background: var(--bg-tertiary);
     }
 
-    /* Stacked Plugin Telemetry Bar */
     .stacked-bar {
       display: flex;
       height: 9px;
@@ -287,7 +337,6 @@
     .legend-item { display: flex; align-items: center; gap: 6px; }
     .legend-swatch { width: 8px; height: 8px; border-radius: 2px; flex-shrink: 0; }
 
-    /* Multi-Task Concurrent Switcher & Parallel Live Bars */
     .card-concurrent {
       border-color: rgba(167, 139, 250, 0.42);
       padding: 11px 13px;
@@ -395,12 +444,12 @@
       transition: width 0.45s ease;
     }
 
-    .ml-factor-bar {
+    .engine-info-bar {
       margin-top: 10px;
       padding: 6px 10px;
       border-radius: 8px;
-      background: rgba(167, 139, 250, 0.09);
-      border: 1px solid rgba(167, 139, 250, 0.24);
+      background: rgba(56, 189, 248, 0.08);
+      border: 1px solid rgba(56, 189, 248, 0.22);
       font-size: 11px;
       color: var(--text-secondary);
       display: flex;
@@ -409,21 +458,11 @@
       gap: 8px;
       flex-wrap: wrap;
     }
-    .ml-chip {
-      color: var(--accent-purple);
+    .engine-chip {
+      color: var(--accent-blue);
       font-weight: 600;
     }
-    .ml-engine-banner {
-      padding: 7px 9px;
-      margin-bottom: 7px;
-      border-radius: 8px;
-      background: rgba(56, 189, 248, 0.07);
-      border: 1px solid rgba(56, 189, 248, 0.18);
-      font-size: 11px;
-      color: var(--text-secondary);
-      line-height: 1.45;
-    }
-    /* Historical Accuracy Ledger Card */
+
     .ledger-toggle {
       display: flex;
       justify-content: space-between;
@@ -486,7 +525,8 @@
     </div>
     <div id="concurrentList" class="concurrent-list" style="display:none"></div>
   </div>
-  <!-- TOP TIER: Whole-Mission Total Overview -->
+
+  <!-- TOP TIER: Whole-Mission Total Overview (Option A Honest Time Ratio) -->
   <div class="card card-mission">
     <div class="mission-header">
       <div class="mission-title-wrap">
@@ -495,35 +535,41 @@
           <span class="status-dot"></span>
           <span id="statusLabel">整场任务运行中</span>
         </span>
+        <span id="headerStepPill" class="step-pill" style="display:none">步骤 0/0</span>
       </div>
       <span id="pctBig" class="big-pct">0%</span>
     </div>
 
     <div class="progress-track">
-      <div id="progressFill" class="progress-fill" style="width: 8%"></div>
+      <div id="progressFill" class="progress-fill" style="width: 1%"></div>
+    </div>
+
+    <div id="scopeReestBanner" class="scope-reest-banner" style="display:none">
+      <span id="scopeReestText">🔄 新增排查范围，已重新估时</span>
+      <span id="scopeReestMeta" style="font-weight:500;opacity:0.9">时间占比已按最新剩余时长实时重算</span>
     </div>
 
     <div class="kpi-grid">
       <div class="kpi-box">
-        <div id="totalEstLabel" class="kpi-label">整场预计总耗时</div>
+        <div id="totalEstLabel" class="kpi-label">整场预计总耗时 (P50)</div>
         <div id="totalEstVal" class="kpi-value accent-total">计算中…</div>
-        <div id="baselineSub" class="kpi-sub">初始基线: 待锁定</div>
+        <div id="baselineSub" class="kpi-sub">P10–P90 区间: 待锁定</div>
       </div>
       <div class="kpi-box">
-        <div id="elapsedLabel" class="kpi-label">整场累计已耗时</div>
+        <div id="elapsedLabel" class="kpi-label">整场累计活跃耗时</div>
         <div id="elapsedVal" class="kpi-value">0s</div>
-        <div id="elapsedSub" class="kpi-sub">前台 0s · 后台 0s</div>
+        <div id="elapsedSub" class="kpi-sub">工具 0 次 · 零打扰被动观测</div>
       </div>
       <div class="kpi-box">
-        <div class="kpi-label">整场预计总剩余</div>
+        <div class="kpi-label">整场预计总剩余 (P50)</div>
         <div id="remVal" class="kpi-value accent-rem">计算中…</div>
         <div id="confSub" class="kpi-sub">置信度: 中 · 模型: auto</div>
       </div>
     </div>
 
-    <div id="mlFactorBar" class="ml-factor-bar" style="display:none">
-      <span id="mlEngineTag" class="ml-chip">🧠 贝叶斯岭回归 + 保形预测</span>
-      <span id="mlFactorsText">特征归因加载中…</span>
+    <div id="engineInfoBar" class="engine-info-bar">
+      <span id="engineTag" class="engine-chip">📊 V2 条件生存分位数引擎</span>
+      <span id="engineDetailText">基于同档历史存活样本 P50 倒计时 · P10–P90 区间</span>
     </div>
   </div>
 
@@ -531,16 +577,16 @@
   <div class="card">
     <div class="section-header">
       <span class="section-title">各阶段局部耗时与子阶段拆解 (Stage Breakdown)</span>
-      <span id="stepCountSub" class="section-sub">步骤进度 0/0</span>
+      <span id="stepCountSub" class="section-sub">阶段进度</span>
     </div>
 
     <div id="activeStageBanner" class="active-stage-banner">
-      <span id="currentStageName">当前焦点: 等待任务阶段数据…</span>
+      <span id="currentStageName">当前阶段: 等待任务阶段数据…</span>
       <span id="currentStageDetail" style="color:var(--text-secondary)">—</span>
     </div>
 
     <div id="stepsList">
-      <div class="step-item"><span style="color:var(--text-secondary)">当前任务暂未声明步骤清单，已启用全局轨迹生存分析估算</span></div>
+      <div class="step-item"><span style="color:var(--text-secondary)">等待新任务开始…</span></div>
     </div>
   </div>
 
@@ -553,19 +599,18 @@
     <div id="legendGrid" class="legend-grid"></div>
   </div>
 
-  <!-- BOTTOM TIER 3: Collapsible Historical Accuracy Ledger -->
+  <!-- BOTTOM TIER 3: Immutable Checkpoint Snapshot Ledger -->
   <div class="card">
     <div id="ledgerHeader" class="ledger-toggle">
       <div class="mission-title-wrap">
-        <span class="section-title">🎯 监督学习模型 &amp; 预测准确率账本</span>
-        <span id="avgAccBadge" class="acc-pill acc-high">自学习校准中</span>
+        <span class="section-title">📌 不可覆盖检查点快照账本 (Checkpoint Ledger)</span>
+        <span id="avgAccBadge" class="acc-pill acc-mid">V2 被动校准</span>
       </div>
-      <span id="ledgerMetaRight" class="section-sub">已学习 0 项基线 ▾</span>
+      <span id="ledgerMetaRight" class="section-sub">样本库 ▾</span>
     </div>
     <div id="ledgerBody" class="ledger-list">
-      <div id="mlEngineSummary" class="ml-engine-banner" style="display:none"></div>
       <div id="ledgerRowsWrap">
-        <div class="ledger-sub">完成任务后将在此自动对比【初始预计 vs 实际总耗时】并增量更新 RLS 回归权重</div>
+        <div class="ledger-sub">任务运行至 0s / 15s / 30s / 45s / 90s 时自动冻结预测快照，完成后在此与实测活跃耗时对照</div>
       </div>
     </div>
   </div>
@@ -573,6 +618,7 @@
   <script>
     let rpcId = 1;
     const pending = new Map();
+    const lastServerSeqByConv = new Map();
 
     function sendRpc(method, params) {
       const id = rpcId++;
@@ -606,7 +652,7 @@
     const PALETTE = ["#38bdf8", "#34d399", "#a78bfa", "#fbbf24", "#f472b6", "#fb923c"];
     let pinnedConvId = "";
     let stickyActiveConvId = "";
-    let sessionsExpandedManual = null; // null = auto-expand when >=2 active concurrent tasks
+    let sessionsExpandedManual = null;
     let ledgerExpanded = true;
 
     document.getElementById("autoFollowBtn").addEventListener("click", () => {
@@ -617,8 +663,7 @@
 
     document.getElementById("toggleSessionsBtn").addEventListener("click", () => {
       const listEl = document.getElementById("concurrentList");
-      const currentlyShown = listEl.style.display !== "none";
-      sessionsExpandedManual = !currentlyShown;
+      sessionsExpandedManual = listEl.style.display === "none";
       listEl.style.display = sessionsExpandedManual ? "flex" : "none";
       document.getElementById("toggleSessionsBtn").textContent = sessionsExpandedManual ? "收起列表 ▴" : "展开列表 ▾";
     });
@@ -636,7 +681,6 @@
       const currentCid = String(data.conversationId || "");
       const card = document.getElementById("concurrentCard");
 
-      // Keep stickyActiveConvId locked on an active task in auto-follow mode so 2 parallel tasks don't flicker!
       if (!pinnedConvId) {
         const stillActive = tasks.some(t => t.conversationId === stickyActiveConvId && t.isActive);
         if (!stillActive) {
@@ -663,13 +707,12 @@
       const autoBtn = document.getElementById("autoFollowBtn");
       if (pinnedConvId) {
         autoBtn.className = "mini-btn";
-        autoBtn.textContent = "👁️ 仅锁定查看 #" + pinnedConvId.slice(0, 6) + " (点此恢复自动跟随)";
+        autoBtn.textContent = "👁️ 锁定查看 #" + pinnedConvId.slice(0, 6) + " (点此恢复跟随)";
       } else {
         autoBtn.className = "mini-btn active";
         autoBtn.textContent = "自动跟随活跃";
       }
 
-      // Auto-expand whenever 2+ tasks run simultaneously unless user explicitly collapsed
       const shouldShowList = sessionsExpandedManual !== null ? sessionsExpandedManual : (activeCount >= 2 || Boolean(pinnedConvId));
       const listEl = document.getElementById("concurrentList");
       listEl.style.display = shouldShowList ? "flex" : "none";
@@ -680,13 +723,17 @@
         const isSel = cid === currentCid;
         const pct = Math.max(0, Math.min(100, Number(t.progressPercent || 0)));
         const st = String(t.status || "completed");
-        const dotIcon = t.isActive ? (st === "retrying" ? "⚠️" : "🟢") : (st === "completed" ? "✅" : "⏹");
-        const timeInfo = t.isActive
-          ? (pct + "% · 已用 " + formatSec(t.elapsedSec) + " / 剩 ~" + formatSec(t.etaPointSec))
-          : ((st === "completed" ? "已完成 · " : "已停止 · ") + formatSec(t.elapsedSec));
+        const dotIcon = st === "waiting_user" ? "⏸" : (t.isActive ? (st === "retrying" ? "⚠️" : "🟢") : (st === "completed" ? "✅" : "⏹"));
+        const timeInfo = st === "waiting_user"
+          ? (pct + "% · 等待确认 · 已用 " + formatSec(t.elapsedSec))
+          : (t.isActive
+            ? (pct + "% · 已用 " + formatSec(t.elapsedSec) + " / 剩 ~" + formatSec(t.etaPointSec))
+            : ((st === "completed" ? "已完成 · " : "已停止 · ") + formatSec(t.elapsedSec)));
         const fillStyle = st === "retrying"
           ? "background:linear-gradient(90deg,#f59e0b,#fbbf24)"
-          : (!t.isActive && st !== "completed" ? "background:#64748b" : "");
+          : (st === "waiting_user"
+            ? "background:linear-gradient(90deg,#818cf8,#a78bfa)"
+            : (!t.isActive && st !== "completed" ? "background:#64748b" : ""));
 
         return `<div class="task-row ${isSel ? "selected" : ""}" data-cid="${escapeHtml(cid)}">
           <div class="task-row-top">
@@ -714,307 +761,218 @@
       });
     }
 
-    function renderAccuracyLedger(data) {
-      const ledger = data._accuracyLedger;
-      if (!ledger || typeof ledger !== "object") return;
-      const learned = Number(ledger.learnedBuckets || 0);
-      const total = Number(ledger.totalSamples || 0);
-      const avgAcc = Number(ledger.avgAccuracyPct || 0);
+    function renderCheckpointLedger(data) {
+      const ledger = data._accuracyLedger || {};
+      const mlS = data._mlSummary || {};
+      const corpusSamples = Number(mlS.corpusSampleCount || mlS.promptSampleCount || 0);
+      const v2Count = Number(ledger.totalV2Missions || 0);
+      const eval15 = Number(ledger.evaluatedAt15sCount || 0);
+      const cov15 = Number(ledger.t15sCoveragePct || 0);
+      const medAe15 = Number(ledger.t15sMedAeSec || 0);
       const recent = Array.isArray(ledger.recent) ? ledger.recent : [];
 
       const avgBadge = document.getElementById("avgAccBadge");
-      if (total > 0) {
-        avgBadge.textContent = "近 " + Math.min(10, total) + " 次平均 " + avgAcc.toFixed(1) + "%";
-        avgBadge.className = "acc-pill " + (avgAcc >= 82 ? "acc-high" : (avgAcc >= 68 ? "acc-mid" : "acc-low"));
+      if (eval15 > 0) {
+        avgBadge.textContent = "15s区间命中 " + cov15.toFixed(0) + "% · 中位误差 " + formatSec(medAe15);
+        avgBadge.className = "acc-pill " + (cov15 >= 70 ? "acc-high" : (cov15 >= 50 ? "acc-mid" : "acc-low"));
       } else {
-        avgBadge.textContent = "等待首个样本";
+        avgBadge.textContent = "历史存活库 " + corpusSamples + " 场";
         avgBadge.className = "acc-pill acc-mid";
       }
 
-      const mlSummary = data._mlSummary || {};
-      const mlSamples = Number(mlSummary.promptSampleCount || 0);
-      const dynSamples = Number(mlSummary.dynamicSampleCount || 0);
-      const onlineCnt = Number(mlSummary.onlineUpdatesCount || 0);
-      const mlBannerEl = document.getElementById("mlEngineSummary");
-      if (mlBannerEl) {
-        if (mlSummary.enabled && mlSamples > 0) {
-          mlBannerEl.style.display = "block";
-          mlBannerEl.innerHTML = `<strong>🧠 在线贝叶斯岭回归 (RLS) + 保形区间已激活</strong> · 已吸收 <strong>${mlSamples}</strong> 场历史任务` +
-            (dynSamples > 0 ? ` + <strong>${dynSamples}</strong> 个中途轨迹节点` : "") +
-            (onlineCnt > 0 ? ` · 在线增量更新 <strong>+${onlineCnt}</strong> 次` : "");
-        } else {
-          mlBannerEl.style.display = "none";
-        }
-      }
-
       document.getElementById("ledgerMetaRight").textContent =
-        (mlSamples > 0 ? ("ML " + mlSamples + " 样本 · ") : "") + "EWMA " + learned + " 桶 " + (ledgerExpanded ? "▾" : "▸");
-      const bodyEl = document.getElementById("ledgerBody");
-      bodyEl.style.display = ledgerExpanded ? "block" : "none";
-      const rowsWrap = document.getElementById("ledgerRowsWrap") || bodyEl;
+        "存活样本 " + corpusSamples + " · V2快照 " + v2Count + " 场 " + (ledgerExpanded ? "▾" : "▸");
 
+      const rowsWrap = document.getElementById("ledgerRowsWrap");
       if (recent.length === 0) {
-        rowsWrap.innerHTML = `<div class="ledger-sub">暂无已完成任务账本，首个任务完成后将自动展示预计与实际对比</div>`;
+        rowsWrap.innerHTML = `<div class="ledger-sub">已加载本机 <strong>${corpusSamples}</strong> 场无泄漏历史任务轨迹；新完成的 V2 任务将在此展示 0s/15s 冻结快照与实测对比</div>`;
         return;
       }
 
-      const srcLabelMap = {
-        steps: "多步开发",
-        explicit_target: "目标锚定",
-        short_qa: "轻量问答",
-        qa_plan: "思考规划",
-        inspect_audit: "检索分析",
-        quick_make: "快速生成",
-        generative_visual: "交互绘图/UI",
-        remote_sys_ops: "远程/系统排查",
-        code_build: "构建执行",
-        unstructured: "动态轨迹"
-      };
-
       rowsWrap.innerHTML = recent.map(r => {
-        const acc = Number(r.accuracyPct || 0);
-        const cls = acc >= 85 ? "acc-high" : (acc >= 70 ? "acc-mid" : "acc-low");
-        const srcTag = srcLabelMap[r.baselineSource] || "自动基线";
-        const initMid = Math.round(Number(r.initialMidSec || 0));
-        const initMin = Math.round(Number(r.initialTotalMinSec || initMid));
-        const initMax = Math.round(Number(r.initialTotalMaxSec || initMid));
+        const inRange = Boolean(r.withinRange);
+        const absErr = Math.round(Number(r.absErrSec || 0));
+        const predPt = Math.round(Number(r.predTotalPointSec || r.initialMidSec || 0));
+        const predMin = Math.round(Number(r.predTotalMinSec || r.initialTotalMinSec || predPt));
+        const predMax = Math.round(Number(r.predTotalMaxSec || r.initialTotalMaxSec || predPt));
         const actual = Math.round(Number(r.actualTotalSec || 0));
+        const cpTag = r.checkpointLabel || "快照";
+        const pillCls = inRange ? "acc-high" : (absErr <= 45 ? "acc-mid" : "acc-low");
+        const pillText = inRange ? "区间命中" : ("偏差 " + formatSec(absErr));
 
         return `<div class="ledger-row">
           <div class="ledger-left">
-            <span class="ledger-title">${escapeHtml(r.taskTitle || "已完成任务")} <span class="task-id-tag">[${escapeHtml(srcTag)}]</span></span>
-            <span class="ledger-sub">初始预计 ~${formatSec(initMid)} (${formatSec(initMin)}–${formatSec(initMax)}) → 实测 <strong>${formatSec(actual)}</strong></span>
+            <span class="ledger-title">${escapeHtml(r.taskTitle || "任务")} <span class="task-id-tag">[${escapeHtml(cpTag)}]</span></span>
+            <span class="ledger-sub">预计 ~${formatSec(predPt)} (P10–P90: ${formatSec(predMin)}–${formatSec(predMax)}) → 实测 <strong>${formatSec(actual)}</strong></span>
           </div>
-          <span class="acc-pill ${cls}">${acc.toFixed(1)}% 准</span>
+          <span class="acc-pill ${pillCls}">${escapeHtml(pillText)}</span>
         </div>`;
       }).join("");
     }
 
-    function applyClientHeavyTailGuard(data) {
-      if (!data || !data.eta) return;
-      const eta = data.eta;
-      const status = data.status || "running";
-      if (status !== "running" && status !== "retrying" && status !== "background_running") {
-        return;
-      }
-      const expTarget = Number(eta.explicitTargetSec || data.explicitTargetSec || 0);
-      const liveElap = Math.round(Number(data.activeElapsedMs || 0) / 1000);
-      const explicitSteps = Array.isArray(data.steps) && data.steps.length > 0 && !data.steps[0].isAutoStage;
-
-      // Always enforce arithmetic & step-ceiling self-consistency (heals any stale 94% ratchet carried across update_steps!)
-      if (explicitSteps && expTarget === 0) {
-        const remNow = Math.max(1, Number(eta.etaPointSec != null ? eta.etaPointSec : Math.round((Number(eta.etaMinSec || 0) + Number(eta.etaMaxSec || 0)) / 2)));
-        const totNow = Math.max(1, liveElap + remNow);
-        const timePct = Math.round((liveElap / totNow) * 100);
-        const doneSt = data.steps.filter(s => s.status === "done" || s.status === "skipped").length;
-        const totSt = data.steps.length;
-        const stepPct = Number(eta.stepProgressPercent || Math.round((doneSt / Math.max(1, totSt)) * 100));
-        let consistentPct = Math.round(0.60 * timePct + 0.40 * stepPct);
-        let stepCap = 95;
-        if (totSt >= 2 && doneSt < totSt) {
-          stepCap = Math.min(95, Math.max(Math.round(((doneSt + 0.90) / totSt) * 100), stepPct + 8));
-        }
-        consistentPct = Math.max(2, Math.min(stepCap, consistentPct));
-        const curPct = Number(eta.progressPercent || 0);
-        if (curPct > consistentPct + 6 || curPct > stepCap) {
-          eta.progressPercent = consistentPct;
-        }
-        return;
-      }
-
-      if (eta.heavyTailApplied || expTarget > 0) return;
-
-      const hookMs = Number(data.lastHookAtMs || data.updatedAtMs || 0);
-      const inFlightSec = hookMs > 0 ? Math.max(0, Math.round((Date.now() - hookMs) / 1000)) : 0;
-      const awaitingDeliv = !explicitSteps && (
-        Boolean(eta.awaitingDeliverable) ||
-        (Boolean(data.hasCreationIntent) && Number(data.editsCount || 0) === 0 && Number(data.heavyCallsCount || 0) === 0)
-      );
-
-      let remPt = Number(eta.etaPointSec || 10);
-      if (inFlightSec > 32) {
-        const heavyRem = Math.round(14 + Math.max(0, inFlightSec - 22) * 0.52);
-        if (heavyRem > remPt) remPt = heavyRem;
-      }
-      if (awaitingDeliv) {
-        const postWrite = inFlightSec > 25 ? Math.round(Math.max(18, inFlightSec * 0.42) + 20) : 22;
-        if (postWrite > remPt) remPt = postWrite;
-      }
-
-      const longOverrun = inFlightSec > 42;
-      let remMin = Number(eta.etaMinSec || Math.max(1, remPt - 4));
-      let remMax = Number(eta.etaMaxSec || (remPt + 5));
-      if (longOverrun || remPt > Number(eta.etaPointSec || 0)) {
-        const hLow = Math.max(4, Math.round(remPt * (longOverrun ? 0.22 : 0.12)));
-        const hHigh = Math.max(6, Math.round(remPt * (longOverrun ? 0.35 : 0.18)));
-        remMin = Math.max(1, remPt - hLow);
-        remMax = Math.max(remMin + 2, remPt + hHigh);
-      }
-
-      let pct = Math.round((liveElap / Math.max(1, liveElap + remPt)) * 100);
-      if (awaitingDeliv && pct > 56) {
-        pct = Math.min(68, 56 + Math.round(12 * (1 - Math.exp(-(pct - 56) / 22))));
-      } else if (longOverrun && !explicitSteps && pct > 82) {
-        pct = Math.min(88, 82 + Math.round(6 * (1 - Math.exp(-(pct - 82) / 14))));
-      }
-      eta.etaPointSec = remPt;
-      eta.etaMinSec = remMin;
-      eta.etaMaxSec = remMax;
-      eta.totalPointSec = liveElap + remPt;
-      eta.totalMinSec = liveElap + remMin;
-      eta.totalMaxSec = liveElap + remMax;
-      eta.progressPercent = Math.max(2, Math.min(awaitingDeliv ? 68 : 95, pct));
-      if (status === "retrying" || Number(data.consecutiveErrors || 0) > 0) {
-        eta.confidence = "low";
-        eta.confidenceReason = eta.confidenceReason || "重试动态修正";
-      } else if (longOverrun) {
-        eta.confidence = inFlightSec > 48 ? "low" : "medium";
-        eta.confidenceReason = "长思考生成中";
-      }
-    }
-
+    // Pure Display Renderer: ZERO client-side ETA math or percentage clamping!
     function renderState(data) {
       if (!data || typeof data !== "object") return;
-      applyClientHeavyTailGuard(data);
+
+      const cidKey = String(data.conversationId || "default");
+      const seq = Number(data._serverSeq || 0);
+      if (seq > 0) {
+        const prevSeq = lastServerSeqByConv.get(cidKey) || 0;
+        if (seq < prevSeq) return; // Reject out-of-order stale RPC response!
+        lastServerSeqByConv.set(cidKey, seq);
+      }
+
       renderConcurrentTasks(data);
-      renderAccuracyLedger(data);
+      renderCheckpointLedger(data);
+
       const eta = data.eta || {};
-      const status = data.status || "running";
+      const status = String(data.status || "running");
       const pct = Math.max(0, Math.min(100, Number(eta.progressPercent || 0)));
-      const elapsedSec = Math.round(Number(data.activeElapsedMs || 0) / 1000);
-      const agentSec = Math.round(Number(data.agentActiveMs || data.activeElapsedMs || 0) / 1000);
+      const elapsedSec = Number(eta.elapsedSec != null ? eta.elapsedSec : Math.round(Number(data.activeElapsedMs || 0) / 1000));
       const bgSec = Math.round(Number(data.backgroundElapsedMs || 0) / 1000);
+      const userWaitSec = Math.round(Number(data.userWaitElapsedMs || 0) / 1000);
 
       const badge = document.getElementById("statusBadge");
       const statusLabel = document.getElementById("statusLabel");
       const fill = document.getElementById("progressFill");
 
-      const visualClass = status === "completed" ? "completed" : ((status === "retrying" || status === "canceled" || status === "stopped_error") ? "retrying" : "");
-      badge.className = "status-badge " + visualClass;
-      fill.className = "progress-fill " + ((status === "completed" || status === "canceled" || status === "paused_unfinished") ? "completed" : visualClass);
+      let stateClass = "";
+      if (status === "completed") stateClass = "completed";
+      else if (status === "retrying") stateClass = "retrying";
+      else if (status === "waiting_user" || status === "paused_unfinished") stateClass = "paused";
+      else if (status === "canceled" || status === "stopped_error") stateClass = "stopped";
+
+      badge.className = "status-badge " + stateClass;
+      fill.className = "progress-fill " + stateClass;
       fill.style.width = pct + "%";
       document.getElementById("pctBig").textContent = pct + "%";
 
-      const viewingTag = document.getElementById("viewingTag");
-      if (viewingTag) {
-        const shortCur = String(data.conversationId || "").slice(0, 6);
-        viewingTag.textContent = pinnedConvId ? ("正在查看 #" + shortCur) : "全局总览";
-      }
+      const gen = Number(data.missionGeneration || 1);
+      const shortCur = cidKey.slice(0, 6);
+      document.getElementById("viewingTag").textContent = pinnedConvId
+        ? ("查看 #" + shortCur + "·g" + gen)
+        : ("全局总览 · g" + gen);
 
       const statusTextMap = {
         running: "整场任务执行中",
-        waiting_user: "⏸ 等待用户确认选项 (计时已暂停)",
-        background_running: "后台长任务 / 巡检运行中",
-        paused_unfinished: "阶段已暂停 (计时已停)",
-        canceled: "⏹ 该会话已在聊天框取消 (计时已停)",
-        stopped_error: "⚠ 该会话异常中断 (计时已停)",
+        waiting_user: "⏸ 等待人工确认 · 计时已冻结",
+        background_running: "后台任务 / 定时巡检运行中",
+        paused_unfinished: "⏸ 阶段已暂停 · 计时已停",
+        canceled: "⏹ 已手动取消 · 计时已停",
+        stopped_error: "⚠ 异常中断 · 计时已停",
         retrying: "错误修复重试修正中",
         completed: "整场任务已完成"
       };
       statusLabel.textContent = statusTextMap[status] || "执行中";
+
+      // Separate structured step pill in header (Option A: time ratio on bar, step count listed separately!)
+      const explicitSteps = Array.isArray(data.steps) ? data.steps.filter(s => !s.isAutoStage) : [];
+      const headerStepPill = document.getElementById("headerStepPill");
+      if (explicitSteps.length > 0) {
+        const doneSt = explicitSteps.filter(s => s.status === "done" || s.status === "skipped").length;
+        headerStepPill.style.display = "inline-block";
+        headerStepPill.textContent = "步骤 " + doneSt + "/" + explicitSteps.length;
+      } else {
+        headerStepPill.style.display = "none";
+      }
+
+      // Option A Scope-Expansion Badge ("新增排查范围，已重新估时")
+      const scopeBanner = document.getElementById("scopeReestBanner");
+      if (status !== "completed" && Boolean(eta.scopeExpanded)) {
+        scopeBanner.style.display = "flex";
+        document.getElementById("scopeReestText").textContent =
+          "🔄 " + (eta.scopeExpandedReason || "新增排查范围，已重新估时");
+      } else {
+        scopeBanner.style.display = "none";
+      }
 
       const remMin = Number(eta.etaMinSec || 0);
       const remMax = Number(eta.etaMaxSec || 0);
       const remPoint = Number(eta.etaPointSec != null ? eta.etaPointSec : Math.round((remMin + remMax) / 2));
       const totMin = Number(eta.totalMinSec != null ? eta.totalMinSec : (elapsedSec + remMin));
       const totMax = Number(eta.totalMaxSec != null ? eta.totalMaxSec : (elapsedSec + remMax));
-      const totPoint = Number(eta.totalPointSec != null ? eta.totalPointSec : Math.round((totMin + totMax) / 2));
-      const initMin = Number(eta.initialTotalMinSec || totMin);
-      const initMax = Number(eta.initialTotalMaxSec || totMax);
-      const initPoint = Math.round((initMin + initMax) / 2);
+      const totPoint = Number(eta.totalPointSec != null ? eta.totalPointSec : (elapsedSec + remPoint));
+      const initPoint = Number(eta.initialTotalPointSec || totPoint);
       const expTarget = Number(eta.explicitTargetSec || data.explicitTargetSec || 0);
 
       const totalEstLabelEl = document.getElementById("totalEstLabel");
       const elapsedLabelEl = document.getElementById("elapsedLabel");
+
       if (status === "completed") {
-        if (totalEstLabelEl) totalEstLabelEl.textContent = "本场预测对照 (预计 vs 实测)";
-        if (elapsedLabelEl) elapsedLabelEl.textContent = "整场最终实际耗时";
-        const lastEst = Number(eta.lastLiveTotalEstSec || initPoint || elapsedSec);
-        const convAcc = (lastEst > 0 && elapsedSec > 0)
-          ? Math.round((Math.min(lastEst, elapsedSec) / Math.max(lastEst, elapsedSec)) * 100)
-          : 100;
-        const ratioAcc = (initPoint > 0 && elapsedSec > 0)
-          ? Math.round((Math.min(initPoint, elapsedSec) / Math.max(initPoint, elapsedSec)) * 100)
-          : 100;
-        document.getElementById("totalEstVal").textContent = "收敛约 " + formatSec(lastEst) + " (" + convAcc + "% 准)";
-        document.getElementById("baselineSub").textContent = "起步盲猜 ~" + formatSec(initPoint) + " (" + ratioAcc + "% 准) · 区间 " + formatSec(initMin) + "–" + formatSec(initMax);
+        totalEstLabelEl.textContent = "起步基线 vs 最终实测";
+        elapsedLabelEl.textContent = "整场最终活跃耗时";
+        document.getElementById("totalEstVal").textContent = "实测 " + formatSec(elapsedSec);
+        document.getElementById("baselineSub").textContent = "0s起步预估: ~" + formatSec(initPoint);
       } else {
-        if (totalEstLabelEl) totalEstLabelEl.textContent = "整场预计总耗时";
-        if (elapsedLabelEl) elapsedLabelEl.textContent = "整场累计已耗时";
-        document.getElementById("totalEstVal").textContent = "约 " + formatSec(totPoint) + " (" + formatSec(totMin) + "–" + formatSec(totMax) + ")";
+        totalEstLabelEl.textContent = "整场预计总耗时 (P50)";
+        elapsedLabelEl.textContent = "整场累计活跃耗时";
+        document.getElementById("totalEstVal").textContent = "约 " + formatSec(totPoint);
         document.getElementById("baselineSub").textContent = expTarget > 0
-          ? ("目标锚定 " + formatSec(expTarget) + " · 初始约 " + formatSec(initPoint))
-          : (totPoint > initPoint * 1.42
-            ? ("起步预估 ~" + formatSec(initPoint) + " → 已随实测负载动态升档")
-            : ("起步预估: 约 " + formatSec(initPoint) + " (" + formatSec(initMin) + "–" + formatSec(initMax) + ")"));
+          ? ("持续目标 " + formatSec(expTarget) + " · 区间 " + formatSec(totMin) + "–" + formatSec(totMax))
+          : ("P10–P90: " + formatSec(totMin) + "–" + formatSec(totMax) + " (起步 ~" + formatSec(initPoint) + ")");
       }
 
       document.getElementById("elapsedVal").textContent = formatSec(elapsedSec);
-      document.getElementById("elapsedSub").textContent = bgSec > 0
-        ? ("前台 " + formatSec(agentSec) + " · 后台 " + formatSec(bgSec))
-        : ("当前任务活跃执行 · 工具 " + Number(data.toolCallCount || 0) + " 次");
-
-      document.getElementById("remVal").textContent = status === "completed"
-        ? "0s (已收尾)"
-        : ((status === "canceled" || status === "stopped_error" || status === "paused_unfinished")
-          ? "已停止计时"
-          : ("约 " + formatSec(remPoint) + " (" + formatSec(remMin) + "–" + formatSec(remMax) + ")"));
-
-      if (status === "retrying" || Number(data.consecutiveErrors || 0) > 0) {
-        eta.confidence = "low";
-        if (!eta.confidenceReason) eta.confidenceReason = "重试修正";
+      if (userWaitSec > 0) {
+        document.getElementById("elapsedSub").textContent = "已剔除人工等待 " + formatSec(userWaitSec) + " · 工具 " + Number(data.workToolCount || 0) + " 次";
+      } else if (bgSec > 0) {
+        document.getElementById("elapsedSub").textContent = "含后台等待 " + formatSec(bgSec) + " · 工具 " + Number(data.workToolCount || 0) + " 次";
+      } else {
+        document.getElementById("elapsedSub").textContent = "业务工具 " + Number(data.workToolCount || 0) + " 次 · 推理 " + Number(data.invocationCount || 0) + " 轮";
       }
+
+      if (status === "completed") {
+        document.getElementById("remVal").textContent = "0s (已完成)";
+      } else if (status === "waiting_user") {
+        document.getElementById("remVal").textContent = "⏸ 冻结 (~" + formatSec(remPoint) + ")";
+      } else if (status === "canceled" || status === "stopped_error" || status === "paused_unfinished") {
+        document.getElementById("remVal").textContent = "已停止计时";
+      } else {
+        document.getElementById("remVal").textContent = "约 " + formatSec(remPoint) + " (" + formatSec(remMin) + "–" + formatSec(remMax) + ")";
+      }
+
       const confMap = { high: "高", medium: "中", low: "低" };
-      const confNote = eta.confidenceReason ? (" (" + eta.confidenceReason + ")") : "";
-      const vel = eta.velocityFactor ? (" · v=" + eta.velocityFactor + "x") : "";
+      const survCnt = Number(eta.survivorCount || 0);
+      const childCnt = Number(eta.parallelChildCount || 0);
       document.getElementById("confSub").textContent =
-        "置信度: " + (confMap[eta.confidence] || "中") + confNote + vel + " · " + (data.modelName || "auto");
+        "置信度: " + (confMap[eta.confidence] || "中") +
+        (survCnt > 0 ? (" · 存活簇 " + survCnt) : "") +
+        (childCnt > 0 ? (" · 并行分支 " + childCnt) : "") +
+        " · " + (data.modelName || "auto");
 
-      const mlBar = document.getElementById("mlFactorBar");
-      if (mlBar) {
-        const mlS = data._mlSummary || {};
-        const topF = Array.isArray(eta.mlTopFactors) ? eta.mlTopFactors : [];
-        if ((eta.mlActive || mlS.enabled) && (topF.length > 0 || Number(mlS.promptSampleCount || 0) > 0)) {
-          mlBar.style.display = "flex";
-          const sCnt = Number(mlS.promptSampleCount || eta.mlSampleCount || 0);
-          document.getElementById("mlEngineTag").textContent = "🧠 监督学习 RLS (" + sCnt + " 样本)";
-          document.getElementById("mlFactorsText").textContent = topF.length > 0
-            ? ("耗时特征归因: " + topF.join(" · "))
-            : "贝叶斯岭回归 + 保形区间实时校准中";
-        } else {
-          mlBar.style.display = "none";
-        }
-      }
+      const modeMap = {
+        empirical_survival_quantile: "同档存活样本 P50 倒计时 · P10–P90 区间",
+        survival_plus_step_pace: "存活分位数 + 实测步骤配速融合",
+        parallel_critical_path: "并行子代理关键路径聚合 max(分支)+20s",
+        pareto_heavy_tail_fallback: "超历史极值重尾延续估计 (低置信度)",
+        sustained_target: "用户显式持续运行时长锚定",
+        p2_tag_experiment_blend: "P2 实验微标签平滑衰减融合",
+        completed: "整场任务正常交付收尾"
+      };
+      document.getElementById("engineDetailText").textContent = modeMap[eta.mode] || "条件生存分位数实时重算中";
 
-      // Local stage banner & step waterfall
       document.getElementById("currentStageName").textContent =
         "当前阶段: " + (eta.phaseLabel || data.currentActivity || "执行中");
       document.getElementById("currentStageDetail").textContent =
         eta.localStageSummary || data.currentActivity || "";
 
-      const explicitSteps = Array.isArray(data.steps) ? data.steps : [];
       const autoStages = Array.isArray(data.autoStages) ? data.autoStages : [];
       const stagesToRender = explicitSteps.length > 0 ? explicitSteps : autoStages;
-      const usingExplicit = stagesToRender.length > 0 && !stagesToRender[0].isAutoStage;
-
       const doneSteps = stagesToRender.filter(s => s.status === "done" || s.status === "skipped").length;
-      document.getElementById("stepCountSub").textContent = usingExplicit
-        ? ("任务步骤 " + doneSteps + "/" + stagesToRender.length + (eta.stepProgressPercent ? (" (" + eta.stepProgressPercent + "%)") : ""))
-        : (stagesToRender.length > 0 ? ("自动全流程阶段 " + doneSteps + "/" + stagesToRender.length) : "初始化任务阶段中…");
+
+      document.getElementById("stepCountSub").textContent = explicitSteps.length > 0
+        ? ("声明步骤 " + doneSteps + "/" + explicitSteps.length + " (独立于时间比例)")
+        : (stagesToRender.length > 0 ? ("自动因果阶段 " + doneSteps + "/" + stagesToRender.length) : "等待阶段数据…");
 
       const stepsList = document.getElementById("stepsList");
       if (stagesToRender.length > 0) {
-        stepsList.innerHTML = stagesToRender.map((s) => {
+        stepsList.innerHTML = stagesToRender.map(s => {
           const icon = s.status === "done" ? "✅" : s.status === "in_progress" ? "🔄" : s.status === "skipped" ? "⏭️" : s.status === "failed" ? "❌" : "⬜";
           const isPendingOrSkip = (s.status === "pending" || s.status === "skipped");
           const rawLlmMs = isPendingOrSkip ? 0 : Number(s.llmMs || 0);
           const rawCoreMs = isPendingOrSkip ? 0 : Number(s.coreToolMs || 0);
           const rawCmdMs = isPendingOrSkip ? 0 : Number(s.cmdMs || 0);
           const rawPlgMs = isPendingOrSkip ? 0 : Number(s.pluginMs || 0);
-          const llmS = Math.round(rawLlmMs / 1000);
-          const coreS = Math.round(rawCoreMs / 1000);
-          const cmdS = Math.round(rawCmdMs / 1000);
-          const plgS = Math.round(rawPlgMs / 1000);
           const trackedTotal = rawLlmMs + rawCoreMs + rawCmdMs + rawPlgMs;
           const expS = Number(s.expectedSec || 20);
           const dur = s.status === "done"
@@ -1022,7 +980,7 @@
             : (s.status === "skipped"
               ? "已跳过"
               : (s.status === "in_progress"
-                ? ("本阶段已用 " + formatSec(trackedTotal / 1000) + " / 预计 ~" + formatSec(expS))
+                ? ("已用 " + formatSec(trackedTotal / 1000) + " / 预计 ~" + formatSec(expS))
                 : ("预计 ~" + formatSec(expS))));
           const catText = s.categoryLabel || s.category || "阶段";
           const subPhase = s.currentSubPhase || (s.status === "done" ? "已完成" : "待执行");
@@ -1047,15 +1005,14 @@
             <div class="step-sub">
               <div class="step-sub-meta">
                 <span>状态: ${escapeHtml(subPhase)}${errBadge}</span>
-                <span>LLM ${formatSec(llmS)} · 文件 ${formatSec(coreS)} · 命令 ${formatSec(cmdS)} · 插件 ${formatSec(plgS)}</span>
+                <span>LLM ${formatSec(rawLlmMs / 1000)} · 文件 ${formatSec(rawCoreMs / 1000)} · 命令 ${formatSec(rawCmdMs / 1000)} · 插件 ${formatSec(rawPlgMs / 1000)}</span>
               </div>
               ${barHtml}
             </div>
           </div>`;
         }).join("");
       } else {
-        // CRITICAL: Always clear stale steps from any previous finished mission!
-        stepsList.innerHTML = `<div class="step-item"><span style="color:var(--text-secondary)">正在初始化当前任务全流程阶段…</span></div>`;
+        stepsList.innerHTML = `<div class="step-item"><span style="color:var(--text-secondary)">等待阶段初始化…</span></div>`;
       }
 
       const bd = data.pluginBreakdownMs || {};
@@ -1076,7 +1033,6 @@
           </div>`;
         }).join("");
       } else {
-        // CRITICAL: Always clear stale telemetry bar from previous finished mission!
         stackedBar.innerHTML = "";
         legendGrid.innerHTML = `<div class="legend-item"><span style="color:var(--text-secondary)">等待当前任务首项耗时采样…</span></div>`;
       }
@@ -1087,11 +1043,9 @@
     }
 
     function applyHostStyles(ctx) {
-      if (!ctx) return;
-      if (ctx.styles && ctx.styles.variables) {
-        for (const [k, v] of Object.entries(ctx.styles.variables)) {
-          if (v) document.documentElement.style.setProperty(k, v);
-        }
+      if (!ctx || !ctx.styles || !ctx.styles.variables) return;
+      for (const [k, v] of Object.entries(ctx.styles.variables)) {
+        if (v) document.documentElement.style.setProperty(k, v);
       }
     }
 
@@ -1140,7 +1094,7 @@
       try {
         const initRes = await sendRpc("ui/initialize", {
           protocolVersion: "2025-03-26",
-          appInfo: { name: "Antigravity Task ETA", version: "0.4.0" },
+          appInfo: { name: "Antigravity Task ETA", version: "2.0.0" },
           appCapabilities: {}
         });
         applyHostStyles(initRes && initRes.hostContext);
